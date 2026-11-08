@@ -20,8 +20,8 @@ updated, to the hash `nix build` reports as `got:`.
 ## Version
 
 A binary knows its version, its commit (7 characters) and its build time
-(UTC) from three variables of `internal/version`, set at link time with
-`-ldflags -X`. The release workflow passes the version it cuts, the commit it
+(UTC) from three variables of `sarak.sh/mikluko/libarr/version`, set at link
+time with `-ldflags -X`. The release workflow passes the version it cuts, the commit it
 builds and the time of the build as `-X` flags to the archives and packages.
 The flake takes the commit and the commit's time from the flake's source, and
 the version from `VERSION`, which it reads only under `--impure`; the release

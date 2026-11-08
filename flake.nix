@@ -54,12 +54,12 @@
           env.CGO_ENABLED = "0";
           ldflags = [
             "-s"
-            "-X sarak.sh/mikluko/sniffarr/internal/version.commit=${commit}"
-            "-X sarak.sh/mikluko/sniffarr/internal/version.built=${built}"
+            "-X sarak.sh/mikluko/libarr/version.commit=${commit}"
+            "-X sarak.sh/mikluko/libarr/version.built=${built}"
           ]
           ++ lib.optional (
             releaseVersion != ""
-          ) "-X sarak.sh/mikluko/sniffarr/internal/version.version=${releaseVersion}";
+          ) "-X sarak.sh/mikluko/libarr/version.version=${releaseVersion}";
           # buildGoModule takes GOOS and GOARCH from its go and does not let
           # env override them; a static binary needs no cross stdenv.
           preBuild = ''
