@@ -14,6 +14,7 @@ import (
 	"time"
 
 	libtmdb "sarak.sh/mikluko/libarr/tmdb"
+	libui "sarak.sh/mikluko/libarr/ui"
 	"sarak.sh/mikluko/sniffarr/internal/app/api"
 	"sarak.sh/mikluko/sniffarr/internal/app/broker"
 	"sarak.sh/mikluko/sniffarr/internal/app/client"
@@ -179,8 +180,9 @@ func load(args []string, lookup func(string) (string, bool), output io.Writer) (
 	}
 	if c.on.ui {
 		c.ui = ui.Config{Addr: or(getenv("SNIFFARR_UI_ADDR"), defaultUIAddr), OIDCIssuer: getenv("SNIFFARR_OIDC_ISSUER"), SeerrURL: getenv("SNIFFARR_SEERR_URL")}
-		if c.ui.Languages, err = webui.ParseLanguages(getenv("SNIFFARR_UI_LANGUAGES")); err != nil {
-			return c, fmt.Errorf("SNIFFARR_UI_LANGUAGES: %w", err)
+		langs, set := lookup("SNIFFARR_UI_LANGUAGES")
+		if c.ui.Languages, err = libui.ParseLanguages("SNIFFARR_UI_LANGUAGES", langs, set, webui.DefaultLanguages, webui.Languages); err != nil {
+			return c, err
 		}
 		if c.ui.RadarrURL, err = rootURL(getenv, "SNIFFARR_RADARR_URL"); err != nil {
 			return c, err

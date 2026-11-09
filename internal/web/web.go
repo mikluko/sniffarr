@@ -200,7 +200,7 @@ func (s *server) locale(req *http.Request) string {
 
 // lang resolves the language of the page, setting the cookie of a pick.
 func (s *server) lang(w http.ResponseWriter, req *http.Request) string {
-	return ui.Lang(w, req, s.cfg.UILanguages, s.locale(req))
+	return libui.Lang(w, req, s.cfg.UILanguages, s.locale)
 }
 
 func (s *server) base(req *http.Request, lang, nav string) ui.Base {

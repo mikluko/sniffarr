@@ -96,7 +96,13 @@ func TestLoadComponents(t *testing.T) {
 		{name: "ui with a Sonarr that is not a URL", args: []string{"-ui"}, env: []string{"SNIFFARR_URL", "http://api:8080", "SNIFFARR_SONARR_URL", "sonarr:8989"},
 			err: "SNIFFARR_SONARR_URL: want an http or https URL"},
 		{name: "ui with a language it has no messages in", args: []string{"-ui"}, env: []string{"SNIFFARR_URL", "http://api:8080", "SNIFFARR_UI_LANGUAGES", "en,de"},
-			err: `SNIFFARR_UI_LANGUAGES: UI language "de": not one of en, ru`},
+			err: `SNIFFARR_UI_LANGUAGES: de has no messages; en, ru do`},
+		{name: "ui with no language", args: []string{"-ui"}, env: []string{"SNIFFARR_URL", "http://api:8080", "SNIFFARR_UI_LANGUAGES", ""},
+			err: `SNIFFARR_UI_LANGUAGES: names no language; en, ru have messages`},
+		{name: "ui with a C locale", args: []string{"-ui"}, env: []string{"SNIFFARR_URL", "http://api:8080", "SNIFFARR_UI_LANGUAGES", "C,ru"},
+			want: func(t *testing.T, c config) {
+				require.Equal(t, []string{"en", "ru"}, c.ui.Languages)
+			}},
 		{name: "ui without a URL", args: []string{"-ui"}, err: "SNIFFARR_URL is not set"},
 		{name: "sniff and fetch", args: []string{"-sniff", "-fetch"}, env: []string{"SNIFFARR_URL", "https://api.example.com"}, want: func(t *testing.T, c config) {
 			require.Equal(t, components{sniff: true, fetch: true}, c.on)
