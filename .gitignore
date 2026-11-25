@@ -3,6 +3,7 @@
 !.dockerignore
 !.forgejo
 !.github
+!/.changelog/
 !/.beads/
 /.beads/*
 !/.beads/config.yaml

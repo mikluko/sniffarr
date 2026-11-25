@@ -41,4 +41,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: https://sarak.sh/mikluko/changelog@v1
+      # A change no user sees carries no note.
+      - uses: https://sarak.sh/mikluko/changelog/actions/validate@v2
+        with:
+          warn: missing-fragment

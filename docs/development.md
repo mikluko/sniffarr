@@ -73,10 +73,47 @@ either way, such as a torrent nobody announced, prints `skip`.
 
 ## Releases
 
-`CHANGELOG.md` decides the version. To release, rename `## [Unreleased]` to
-`## [X.Y.Z] - YYYY-MM-DD`, open a fresh `## [Unreleased]` above it, and merge
-on the date you wrote. `mikluko/action-changelog` validates the file on every
-pull request.
+`CHANGELOG.md` decides the version: a release is the newest entry naming a
+version no tag carries, merged to `main`.
+
+### Writing a note
+
+A pull request with a change users see carries its note as a fragment: a new
+file in `.changelog/`, named for the change, holding the note under its
+section exactly as it would read under `## [Unreleased]`.
+
+```markdown
+### Fixed
+
+- A probe no longer records every piece of the torrent as missing.
+```
+
+A pull request with no note, such as a test or a CI change, passes CI with a
+`missing-fragment` warning. `mikluko/changelog` validates the changelog and
+the fragments on every pull request.
+
+### Cutting a release
+
+1. Dispatch `cut.yaml` from `main`. Leave `version` empty to take the version
+   the notes call for, or name one.
+
+   The run folds the fragments into `## [X.Y.Z] - YYYY-MM-DD`, dated today,
+   and opens the pull request `CHANGELOG.md: X.Y.Z` from `release/X.Y.Z`. Its
+   summary links the pull request.
+
+1. Merge the pull request the same day. On a later day, change the entry's
+   date to that day first: an entry dated another day holds the release back.
+
+The fold `cut.yaml` runs is also a tool dependency of the module in `tools`,
+for preparing a release branch by hand, and for checking the changelog as CI
+does:
+
+```shell
+go tool -modfile=tools/go.mod changelog release
+go tool -modfile=tools/go.mod changelog -base main -warn missing-fragment
+```
+
+### What a release runs
 
 The repository lives at `https://sarak.sh/mikluko/sniffarr`, and its
 workflows in `.forgejo/workflows` run on Forgejo Actions. On a push to `main`,
@@ -102,4 +139,5 @@ of the kind Forgejo Actions (Local), whose source repository is this one and
 whose scope is `write:package`, since the automatic token cannot write
 packages a user owns; the repository variable `REGISTRY_AUDIENCE` holds that
 integration's audience. The release, its draft and its archives are made with
-the automatic token.
+the automatic token, and so are the branch and the pull request `cut.yaml`
+opens.
