@@ -159,7 +159,7 @@ func TestStartDiscardsTheSeedsPastTheirLimits(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 	c, err = again.completion.Get(key)
 	require.NoError(t, err)
-	require.False(t, c.Ok, "the piece completion is cleared")
+	require.False(t, c.Complete, "the piece completion is cleared")
 }
 
 func TestClientSeedIsNeededByAPeerLackingItsPieces(t *testing.T) {
