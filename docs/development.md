@@ -2,28 +2,35 @@
 
 ## Container image
 
-The image's entrypoint is `/sniffarr`, so the container's arguments are the
-component flags.
+The image is built by the Nix flake, one per platform, `image-amd64` and
+`image-arm64`. Each output is a script that writes the image to stdout as a
+`docker save` archive. The image's entrypoint is the binary, so the
+container's arguments are the component flags. The flake defines the image
+outputs for Linux systems only, so on macOS they build on a Linux builder.
 
 ```shell
-docker build -t sniffarr .
-docker run -e SNIFFARR_DB=/data/sniffarr.db sniffarr -api -ui
+nix build .#image-amd64
+./result | docker load
+docker run -e SNIFFARR_DB=/data/sniffarr.db sarak.sh/mikluko/sniffarr:dev -api -ui
 ```
+
+The flake fixes the Go modules by `vendorHash`; a change to `go.sum` needs it
+updated, to the hash `nix build` reports as `got:`.
 
 ## Version
 
 A binary knows its version, its commit (7 characters) and its build time
 (UTC) from three variables of `internal/version`, set at link time with
-`-ldflags -X`. The image takes them as the build arguments `VERSION`,
-`COMMIT` and `BUILD_TIME`, and the release workflow passes the version it
-cuts, the commit it builds and the time of the build to the image, and as
-`-X` flags to the archives and packages. Without them a build reads version
-`dev`, and takes the commit and the time from the VCS stamp `go build`
-leaves in a checkout, when there is one.
+`-ldflags -X`. The release workflow passes the version it cuts, the commit it
+builds and the time of the build as `-X` flags to the archives and packages.
+The flake takes the commit and the commit's time from the flake's source, and
+the version from `VERSION`, which it reads only under `--impure`; the release
+workflow builds the image so. Without them a build reads version `dev`, and
+takes the commit and the time from the VCS stamp `go build` leaves in a
+checkout, when there is one.
 
 ```shell
-docker build --build-arg VERSION=0.44.0 --build-arg COMMIT=$(git rev-parse HEAD) \
-  --build-arg BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) -t sniffarr .
+VERSION=0.44.0 nix build --impure .#image-amd64
 ```
 
 The process logs them once at start, and the API and the UI answer every

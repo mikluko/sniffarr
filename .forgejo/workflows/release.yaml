@@ -38,6 +38,8 @@ jobs:
         uses: https://sarak.sh/mikluko/changelog/actions/validate@v2
         with:
           due-prerelease: true
+          # The flake takes its version from VERSION, not from a literal.
+          off: manifest-version
       - name: Nothing due
         if: steps.changelog.outputs.due != 'true'
         env:

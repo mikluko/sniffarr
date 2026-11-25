@@ -110,7 +110,6 @@ spec:
         - name: sniffarr
           image: {{ include "sniffarr.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: [/sniffarr]
           args:
             - "-api"
             {{- if $ui.enabled }}

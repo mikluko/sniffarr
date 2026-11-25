@@ -75,7 +75,6 @@ waitForAPI.enabled, else nothing. It takes root and url.
 - name: wait-api
   image: {{ include "sniffarr.image" .root }}
   imagePullPolicy: {{ .root.Values.image.pullPolicy }}
-  command: [/sniffarr]
   args:
     - "-wait-api"
   env:
@@ -449,7 +448,6 @@ spec:
         - name: {{ .component }}
           image: {{ include "sniffarr.image" $root }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
-          command: [/sniffarr]
           args:
             {{- if .sniff }}
             - "-sniff"

@@ -40,7 +40,7 @@ func TestMiddlewareSetsServerOnEveryAnswer(t *testing.T) {
 	}
 }
 
-// TestLinkerFlags builds a program with the flags the Dockerfile and the
+// TestLinkerFlags builds a program with the flags the flake and the
 // release workflow pass and checks that Get reads them.
 func TestLinkerFlags(t *testing.T) {
 	if testing.Short() {

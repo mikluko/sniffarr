@@ -41,7 +41,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # A change no user sees carries no note.
+      # A change no user sees carries no note. The flake takes its version
+      # from VERSION, not from a literal manifest-version could read.
       - uses: https://sarak.sh/mikluko/changelog/actions/validate@v2
         with:
           warn: missing-fragment
+          off: manifest-version

@@ -1,6 +1,5 @@
 .*
 !.gitignore
-!.dockerignore
 !.forgejo
 !.github
 !/.changelog/
@@ -10,6 +9,7 @@
 !/.beads/metadata.json
 /tmp/
 /dist/
+/result*
 *.db
 *.db-shm
 *.db-wal
