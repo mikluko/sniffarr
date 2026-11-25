@@ -252,9 +252,13 @@ func TestRetryKeepsDiscovery(t *testing.T) {
 	l := laneOf(t, q, store.TaskFetch, store.PriorityAnnounce)
 	_, err := q.Publish(t.Context(), l, []Item{{Hash: store.Hash{1}, Discovery: store.Torznab}, {Hash: store.Hash{2}}})
 	require.NoError(t, err)
-	got, err := q.Take(1, 2, store.PrioritySample)
-	require.NoError(t, err)
-	require.Len(t, got, 2)
+	var got []*Order
+	require.Eventually(t, func() bool {
+		more, err := q.Take(1, 2-len(got), store.PrioritySample)
+		require.NoError(t, err)
+		got = append(got, more...)
+		return len(got) == 2
+	}, 10*time.Second, 50*time.Millisecond, "a pull without wait may come before the orders")
 	require.Equal(t, store.Torznab, got[0].Discovery)
 	require.Empty(t, got[1].Discovery, "an order without one serves its priority's")
 
