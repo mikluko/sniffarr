@@ -1,8 +1,8 @@
 name: Release
 run-name: Checking changelog for a due release
 
-# A push to main whose newest CHANGELOG.md entry names a version no tag
-# carries releases it once CI passes. A draft release holds the version and
+# A push to main that changes CHANGELOG.md, whose newest entry names a
+# version no tag carries, releases it once CI passes. A draft release holds the version and
 # the notes while build.yaml builds and publishes the artifacts; publishing
 # the draft last creates the tag, so a tag and a visible release exist only
 # once every artifact they name does.
@@ -10,6 +10,7 @@ run-name: Checking changelog for a due release
 on:
   push:
     branches: [main]
+    paths: [CHANGELOG.md]
 
 concurrency:
   group: release
@@ -19,8 +20,8 @@ jobs:
   ci:
     uses: ./.forgejo/workflows/ci.yaml
 
-  # A draft makes no tag, so a run that failed leaves the version due; the
-  # next run replaces the draft it left.
+  # A draft makes no tag, so a run that failed leaves the version due; its
+  # rerun replaces the draft it left.
   draft:
     needs: ci
     runs-on: ubuntu-latest
@@ -75,6 +76,7 @@ jobs:
 
   publish:
     needs: [draft, build]
+    if: needs.draft.outputs.due == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Publish the draft
