@@ -11,7 +11,7 @@ outputs for Linux systems only, so on macOS they build on a Linux builder.
 ```shell
 nix build .#image-amd64
 ./result | docker load
-docker run -e SNIFFARR_DB=/data/sniffarr.db sarak.sh/mikluko/sniffarr:dev -api -ui
+docker run -e SNIFFARR_DB=/data/sniffarr.db sarak.sh/mikluko/sniffarr:$(cat VERSION) -api -ui
 ```
 
 The flake fixes the Go modules by `vendorHash`; a change to `go.sum` needs it
@@ -21,17 +21,11 @@ updated, to the hash `nix build` reports as `got:`.
 
 A binary knows its version, its commit (7 characters) and its build time
 (UTC) from three variables of `sarak.sh/mikluko/libarr/version`, set at link
-time with `-ldflags -X`. The release workflow passes the version it cuts, the commit it
-builds and the time of the build as `-X` flags to the archives and packages.
-The flake takes the commit and the commit's time from the flake's source, and
-the version from `VERSION`, which it reads only under `--impure`; the release
-workflow builds the image so. Without them a build reads version `dev`, and
-takes the commit and the time from the VCS stamp `go build` leaves in a
-checkout, when there is one.
-
-```shell
-VERSION=0.44.0 nix build --impure .#image-amd64
-```
+time with `-ldflags -X`. The flake sets them for every build: the version from
+the file `VERSION`, the commit and the commit's time from the flake's source.
+`VERSION` names the latest release; a release commit rewrites it. A plain
+`go build` reads version `dev`, and takes the commit and the time from the VCS
+stamp it leaves in a checkout, when there is one.
 
 The process logs them once at start, and the API and the UI answer every
 request with the `Server` header `sniffarr/<version>`; the UI shows them
@@ -115,8 +109,8 @@ go run ./hack/natsload -orders 5000000 -drain=false
 
 ## Releases
 
-`CHANGELOG.md` decides the version: a release is the newest entry naming a
-version no tag carries, merged to `main`.
+The fragments in `.changelog/` decide the version, and a release is cut from
+`main` by one dispatch of `release.yaml`.
 
 ### Writing a note
 
@@ -136,42 +130,37 @@ the fragments on every pull request.
 
 ### Cutting a release
 
-1. Dispatch `cut.yaml` from `main`. Leave `version` empty to take the version
-   the notes call for, or name one.
+Dispatch `release.yaml` from `main`. It folds the fragments into
+`## [X.Y.Z] - YYYY-MM-DD`, dated today, at the version the notes call for,
+writes `X.Y.Z` to `VERSION`, and pushes that commit, `release: X.Y.Z`, to
+`main`. A push refused because `main` moved meanwhile publishes nothing;
+dispatch again.
 
-   The run folds the fragments into `## [X.Y.Z] - YYYY-MM-DD`, dated today,
-   and opens the pull request `CHANGELOG.md: X.Y.Z` from `release/X.Y.Z`. Its
-   summary links the pull request.
+With `prerelease` ticked it cuts the next `X.Y.Z-pre.N` of the version the
+notes call for from `main` as it stands, and commits nothing: `VERSION` is
+overwritten in the checkout only.
 
-1. Merge the pull request the same day. On a later day, change the entry's
-   date to that day first: an entry dated another day holds the release back.
-
-The fold `cut.yaml` runs is also a tool dependency of the module in `tools`,
-for preparing a release branch by hand, and for checking the changelog as CI
-does:
+The fold is also a tool dependency of the module in `tools`, for checking the
+changelog as CI does:
 
 ```shell
-go tool -modfile=tools/go.mod changelog release
 go tool -modfile=tools/go.mod changelog -base main -warn missing-fragment
 ```
 
 ### What a release runs
 
 The repository lives at `https://sarak.sh/mikluko/sniffarr`, and its
-workflows in `.forgejo/workflows` run on Forgejo Actions. On a push to `main`
-that changes `CHANGELOG.md`, `release.yaml` runs CI, and when it passes and the newest entry names a
-version no tag carries, drafts the Forgejo release from the entry. It then
-calls `build.yaml`, which builds in turn the archives and the `.deb` packages,
-attaching the archives and their checksums to the draft and uploading the
-packages to the Debian registry, then the image
-`sarak.sh/mikluko/sniffarr:X.Y.Z`, then the chart
-`oci://sarak.sh/mikluko/charts/sniffarr` at `X.Y.Z`. Last it publishes the
-draft, which creates the tag `vX.Y.Z` on that commit: the tag is born with the
-release, nothing pushes it. A run that failed leaves a draft and no tag; its
-rerun replaces the draft, so re-run it. Nothing else sets a version.
+workflows in `.forgejo/workflows` run on Forgejo Actions. After the fold
+`release.yaml` runs CI on the commit it releases, then builds the archives,
+the `.deb` packages, the image and the chart. It pushes the image
+`sarak.sh/mikluko/sniffarr:X.Y.Z` and the chart
+`oci://sarak.sh/mikluko/charts/sniffarr` at `X.Y.Z`, uploads the packages to
+the Debian registry, and attaches the archives and their checksums to a draft
+release. Last it publishes the draft, which creates the tag `vX.Y.Z` on that
+commit: the tag is born with the release, nothing pushes it.
 
-On a pull request `build.yaml` builds the same as `0.0.0-pr.N`, beside CI, and
-publishes nothing.
+A run that fails after pushing the release commit leaves a dated entry no tag
+names; dispatching again releases that commit without folding.
 
 ### Setting up
 
@@ -180,6 +169,5 @@ pushed with an OIDC token traded for an Authorized Integration of the owner's
 of the kind Forgejo Actions (Local), whose source repository is this one and
 whose scope is `write:package`, since the automatic token cannot write
 packages a user owns; the repository variable `REGISTRY_AUDIENCE` holds that
-integration's audience. The release, its draft and its archives are made with
-the automatic token, and so are the branch and the pull request `cut.yaml`
-opens.
+integration's audience. The release commit, the release and its archives are
+made with the automatic token.

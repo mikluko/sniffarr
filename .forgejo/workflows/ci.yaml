@@ -1,9 +1,13 @@
 name: CI
 
-# On main, ci runs only as the first job of release.yaml.
+# On main, ci runs only as a job of release.yaml, on the commit it releases.
 on:
   pull_request:
   workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
 
 jobs:
   test:
@@ -12,6 +16,7 @@ jobs:
       - uses: https://github.com/actions/checkout@v7
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref }}
       - uses: https://github.com/actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -33,17 +38,26 @@ jobs:
             helm template sniffarr charts/sniffarr -f "$f" > /dev/null
           done
 
+  # Building what a release publishes catches a vendorHash that go.mod has
+  # outgrown.
+  build:
+    runs-on: nixos
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - run: nix build --print-build-logs --no-link .#default .#linux-amd64 .#linux-arm64 .#image-amd64 .#image-arm64
+
   changelog:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: nixos
     steps:
       - uses: https://github.com/actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
-      # A change no user sees carries no note. The flake takes its version
-      # from VERSION, not from a literal manifest-version could read.
+      # A change no user sees carries no note.
       - uses: https://sarak.sh/mikluko/changelog/actions/validate@v2
         with:
           warn: missing-fragment
-          off: manifest-version

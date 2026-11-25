@@ -21,10 +21,9 @@
         "arm64"
       ];
 
-      # Flakes are pure, so the release version reaches the build only through
-      # --impure; without it the binary reads version dev, as from go build.
-      releaseVersion = builtins.getEnv "VERSION";
-      version = if releaseVersion == "" then "dev" else releaseVersion;
+      # The release commit writes VERSION; a pre-release build overwrites it
+      # in the checkout and stages it, so the flake reads the uncommitted value.
+      version = lib.trim (builtins.readFile ./VERSION);
       commit = self.rev or self.dirtyRev or "unknown";
       built =
         let
@@ -56,10 +55,8 @@
             "-s"
             "-X sarak.sh/mikluko/libarr/version.commit=${commit}"
             "-X sarak.sh/mikluko/libarr/version.built=${built}"
-          ]
-          ++ lib.optional (
-            releaseVersion != ""
-          ) "-X sarak.sh/mikluko/libarr/version.version=${releaseVersion}";
+            "-X sarak.sh/mikluko/libarr/version.version=${version}"
+          ];
           # buildGoModule takes GOOS and GOARCH from its go and does not let
           # env override them; a static binary needs no cross stdenv.
           preBuild = ''
@@ -129,7 +126,12 @@
           default = sniffarrFor pkgs pkgs.go_1_27.GOOS pkgs.go_1_27.GOARCH;
         }
         // lib.optionalAttrs pkgs.stdenv.isLinux (
-          lib.listToAttrs (map (goarch: lib.nameValuePair "image-${goarch}" (imageFor pkgs goarch)) arches)
+          lib.listToAttrs (
+            lib.concatMap (goarch: [
+              (lib.nameValuePair "image-${goarch}" (imageFor pkgs goarch))
+              (lib.nameValuePair "linux-${goarch}" (sniffarrFor pkgs "linux" goarch))
+            ]) arches
+          )
         )
       );
 
@@ -138,6 +140,9 @@
           packages = [
             pkgs.go_1_27
             pkgs.crane
+            pkgs.kubernetes-helm
+            pkgs.nfpm
+            pkgs.jq
           ];
         };
       });
