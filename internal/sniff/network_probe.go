@@ -34,6 +34,7 @@ func (n *Network) openSeeds() error {
 	if err != nil {
 		return fmt.Errorf("piece completion: %w", err)
 	}
+	pc = completeOnly(pc)
 	n.completion = pc
 	n.seedStorage = storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir: filepath.Join(dir, "data"),
