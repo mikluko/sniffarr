@@ -34,9 +34,21 @@
 
       forSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
+      # nixpkgs does not ship go 1.27.5, whose standard library fixes
+      # govulncheck asks for.
+      goFor =
+        pkgs:
+        pkgs.go_1_27.overrideAttrs (_: rec {
+          version = "1.27.5";
+          src = pkgs.fetchurl {
+            url = "https://go.dev/dl/go${version}.src.tar.gz";
+            sha256 = "0ya7ndcjmnws8zf4rz9s30bg6dl9pyx061vgf1r1lsv6d73bmf3j";
+          };
+        });
+
       sniffarrFor =
         pkgs: goos: goarch:
-        (pkgs.buildGoModule.override { go = pkgs.go_1_27; }) {
+        (pkgs.buildGoModule.override { go = goFor pkgs; }) {
           pname = "sniffarr";
           inherit version;
           src = lib.fileset.toSource {
@@ -48,7 +60,7 @@
               ./internal
             ];
           };
-          vendorHash = "sha256-wSXmsTT3Me6BE6ZA2ClH1uP6xW+P9M8iKNCNr0ysGwc=";
+          vendorHash = "sha256-OqcEVKP0kxvRpBf/zyHurNI2rxHVT4BOqkHOnSBu9Ks=";
           subPackages = [ "." ];
           env.CGO_ENABLED = "0";
           ldflags = [
@@ -138,7 +150,7 @@
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell {
           packages = [
-            pkgs.go_1_27
+            (goFor pkgs)
             pkgs.crane
             pkgs.kubernetes-helm
             pkgs.nfpm

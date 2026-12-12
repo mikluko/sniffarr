@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	sniffarrv1 "sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1"
@@ -111,8 +112,7 @@ func TestBrowserStatsQueue(t *testing.T) {
 	b.Probes, b.ProbeOrders = true, probeOrders(t)
 	_, err = b.RequestProbe(ctx, connect.NewRequest(&sniffarrv1.RequestProbeRequest{Releases: byHash(1)}))
 	require.NoError(t, err)
-	res, err = b.Stats(ctx, connect.NewRequest(&sniffarrv1.StatsRequest{}))
-	require.NoError(t, err)
+	res = statsOnceQueued(t, b, 1)
 	q := res.Msg.GetQueueProbes().GetLevels()
 	require.Len(t, q, 4)
 	require.Equal(t, int32(0), q[0].GetPriority())
@@ -135,8 +135,7 @@ func TestBrowserStatsQueue(t *testing.T) {
 	}
 	_, err = b.Fetches.Take(1, 1, store.PrioritySample)
 	require.NoError(t, err)
-	res, err = b.Stats(ctx, connect.NewRequest(&sniffarrv1.StatsRequest{}))
-	require.NoError(t, err)
+	res = statsOnceQueued(t, b, 5)
 	levels := func(q *sniffarrv1.TaskQueue) []int64 {
 		var n []int64
 		for _, l := range q.GetLevels() {
@@ -156,6 +155,28 @@ func TestBrowserStatsQueue(t *testing.T) {
 	require.InDelta(t, 2.0, res.Msg.GetQueueProbes().GetPerMinute(), 1e-9)
 	require.Equal(t, 30*time.Second, res.Msg.GetQueueProbes().GetLevels()[3].GetEta().AsDuration())
 	require.Zero(t, res.Msg.GetQueueLookups().GetPerMinute())
+}
+
+// statsOnceQueued returns b's stats once its queues count n orders in all:
+// a consumer's counts trail the publishing.
+func statsOnceQueued(t *testing.T, b *Browser, n int64) *connect.Response[sniffarrv1.StatsResponse] {
+	t.Helper()
+	var res *connect.Response[sniffarrv1.StatsResponse]
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		r, err := b.Stats(t.Context(), connect.NewRequest(&sniffarrv1.StatsRequest{}))
+		if !assert.NoError(c, err) {
+			return
+		}
+		var queued int64
+		for _, q := range []*sniffarrv1.TaskQueue{r.Msg.GetQueueProbes(), r.Msg.GetQueueFetches(), r.Msg.GetQueueLookups()} {
+			for _, l := range q.GetLevels() {
+				queued += l.GetTasks()
+			}
+		}
+		assert.Equal(c, n, queued)
+		res = r
+	}, 10*time.Second, 10*time.Millisecond)
+	return res
 }
 
 // probeOrders returns the hand-out of the probe orders on a bus of its own.
