@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.3] - 2026-12-25
+
+### Fixed
+
+- Torrents stay pending and are retried after classifier credit or spending-limit refusals, with backoff and without blocking later torrents.
+- Only 400, 413 and 422 classifier responses write a torrent off; torrents written off for any other status are retried.
+
 ## [0.47.2] - 2026-12-25
 
 ### Fixed
@@ -1081,7 +1088,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.2...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.3...HEAD
+[0.47.3]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.2...v0.47.3
 [0.47.2]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.1...v0.47.2
 [0.47.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.0...v0.47.1
 [0.47.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.46.0...v0.47.0
