@@ -135,8 +135,11 @@ records which layer decided its kind:
    at 75% of it by default, leaving the rest for searches. A search waits for
    the classifier for a short while at most; answers that come later are
    recorded for the next search, and a slow or failing classifier never fails
-   a search. It is off without an endpoint or a key; see
-   [the configuration](configuration.md).
+   a search. Only 400, 413 and 422 responses write a torrent off; every other
+   failure leaves it unclassified. After a 402 or 403 the background backs off
+   and moves past each refused torrent, so one cannot block those behind it; a
+   search gets the failure without that wait. The classifier is off without an
+   endpoint or a key; see [the configuration](configuration.md).
 
 Adult and software kinds never show in search results. Music, books and
 software are classified like any other kind, and the web UI shows them only

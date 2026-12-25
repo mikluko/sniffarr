@@ -3,6 +3,7 @@ package classify
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"sarak.sh/mikluko/libarr/database"
+	"sarak.sh/mikluko/libarr/typesafe"
 	"sarak.sh/mikluko/sniffarr/internal/audio"
 	"sarak.sh/mikluko/sniffarr/internal/rules"
 	"sarak.sh/mikluko/sniffarr/internal/store"
@@ -64,6 +66,47 @@ func TestClassifierAsksKindOnlyWhenUnknown(t *testing.T) {
 	cl.DailyTokens = 1
 	require.ErrorIs(t, cl.Classify(ctx, store.Pending{ID: 1, Name: "Heat.1995"}, store.TriggerWorker), ErrBudget)
 	require.EqualValues(t, 2, f.requests.Load(), "no request once the budget is spent")
+}
+
+func TestClassifierRefusal(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		status     int
+		classified bool
+	}{
+		{name: "insufficient credit", status: http.StatusPaymentRequired},
+		{name: "spent key budget", status: http.StatusForbidden},
+		{name: "bad torrent", status: http.StatusBadRequest, classified: true},
+		{name: "wrong model or URL", status: http.StatusNotFound},
+		{name: "torrent too large", status: http.StatusRequestEntityTooLarge, classified: true},
+		{name: "unprocessable torrent", status: http.StatusUnprocessableEntity, classified: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFake(t)
+			f.status["Heat"] = tt.status
+			s := setup(t, "Heat.1995")
+			cl := &Classifier{Store: s, Model: f.client(), Log: slog.New(slog.DiscardHandler)}
+			p, err := s.Pending(t.Context(), []int64{1}, MaxFiles)
+			require.NoError(t, err)
+			require.Len(t, p, 1)
+
+			err = cl.Classify(t.Context(), p[0], store.TriggerSearch)
+			var apiErr *typesafe.Error
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, tt.status, apiErr.Status)
+
+			r, err := s.Get(t.Context(), store.Hash{1})
+			require.NoError(t, err)
+			require.Equal(t, tt.classified, r.Classified)
+			pending, err := s.Unclassified(t.Context(), 0, 10, MaxFiles)
+			require.NoError(t, err)
+			if tt.classified {
+				require.Empty(t, pending)
+			} else {
+				require.Equal(t, p, pending, "a retryable refusal is asked about again")
+			}
+		})
+	}
 }
 
 func TestClassifierStoresReading(t *testing.T) {

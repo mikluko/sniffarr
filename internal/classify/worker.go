@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"sarak.sh/mikluko/libarr/typesafe"
 	"sarak.sh/mikluko/sniffarr/internal/store"
 )
 
@@ -17,9 +16,13 @@ const MaxFiles = 100
 // DefaultSearchReserve is the default Worker.Reserve.
 const DefaultSearchReserve = 25
 
+// maxAccountRefusalWait caps the backoff after a 402 or 403 response.
+const maxAccountRefusalWait = 5 * time.Minute
+
 // Worker classifies in the background the stored torrents Store.Unclassified
 // returns: those of unknown kind whose names hint at an audio track in one of
-// the audio languages.
+// the audio languages. A 402 or 403 response leaves its torrent pending and
+// backs the Worker off without making it revisit earlier torrents.
 type Worker struct {
 	Store       Store
 	Classifier  *Classifier
@@ -28,15 +31,20 @@ type Worker struct {
 	// Search to spend.
 	Reserve int
 	// Poll is how long the Worker waits when nothing is left to classify or
-	// after a failed request.
+	// after a failed request other than a 402 or 403 account refusal. Those
+	// refusals use an exponential backoff, starting at twice Poll and capped at
+	// five minutes; any successful classification resets it.
 	Poll time.Duration
 	Log  *slog.Logger
 }
 
-// Run classifies until ctx is done. A torrent that fails other than by being
-// refused is retried later.
+// Run classifies until ctx is done. Failures that leave a torrent pending are
+// retried later. After a 402 or 403 the Worker continues past the torrents it
+// dispatched, wrapping through Store.Unclassified rather than returning to the
+// first pending torrent.
 func (w *Worker) Run(ctx context.Context) error {
 	var after int64
+	accountWait := min(2*w.Poll, maxAccountRefusalWait)
 	for {
 		if err := w.waitBudget(ctx); err != nil {
 			return err
@@ -52,8 +60,23 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		after = batch[len(batch)-1].ID
-		if w.classifyAll(ctx, batch) {
+		result := w.classifyAll(ctx, batch)
+		if result.after != 0 {
+			after = result.after
+		}
+		if result.succeeded {
+			accountWait = min(2*w.Poll, maxAccountRefusalWait)
+		}
+		if accountRefusal(result.err) {
+			wait := accountWait
+			accountWait = min(2*accountWait, maxAccountRefusalWait)
+			w.Log.Warn("classifier account refused; waiting to retry", "err", result.err, "wait", wait)
+			if err := sleep(ctx, wait); err != nil {
+				return err
+			}
+			continue
+		}
+		if result.err != nil {
 			if err := sleep(ctx, w.Poll); err != nil {
 				return err
 			}
@@ -61,37 +84,87 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
-// classifyAll classifies the batch and reports whether any request failed.
-func (w *Worker) classifyAll(ctx context.Context, batch []store.Pending) bool {
+// classifyResult is what a batch did: the last torrent actually dispatched,
+// whether any classification succeeded, and the first retryable request error.
+type classifyResult struct {
+	after     int64
+	succeeded bool
+	err       error
+}
+
+// classifyAll classifies the batch. An account refusal stops dispatch but does
+// not discard the progress already made; permanent refusals of the torrents
+// themselves do not stop the batch.
+func (w *Worker) classifyAll(ctx context.Context, batch []store.Pending) classifyResult {
 	var (
-		wg     sync.WaitGroup
-		mu     sync.Mutex
-		failed bool
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		result     classifyResult
+		accountErr error
 	)
+	refused := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return accountErr != nil
+	}
 	sem := make(chan struct{}, w.Concurrency)
+	release := func() { <-sem }
+loop:
 	for _, p := range batch {
-		select {
-		case <-ctx.Done():
-		case sem <- struct{}{}:
-		}
-		if ok, err := w.underBudget(ctx); ctx.Err() != nil || err != nil || !ok {
+		if refused() {
 			break
 		}
+		select {
+		case <-ctx.Done():
+			break loop
+		case sem <- struct{}{}:
+		}
+		stop := refused()
+		if !stop {
+			ok, err := w.underBudget(ctx)
+			stop = ctx.Err() != nil || err != nil || !ok
+		}
+		if stop {
+			release()
+			break
+		}
+		result.after = p.ID
 		wg.Go(func() {
-			defer func() { <-sem }()
+			defer release()
 			err := w.Classifier.Classify(ctx, p, store.TriggerWorker)
-			var apiErr *typesafe.Error
-			if err == nil || ctx.Err() != nil || errors.Is(err, ErrBudget) || errors.As(err, &apiErr) && apiErr.Permanent() {
+			if err == nil {
+				mu.Lock()
+				result.succeeded = true
+				mu.Unlock()
+				return
+			}
+			if ctx.Err() != nil || errors.Is(err, ErrBudget) {
+				return
+			}
+			if accountRefusal(err) {
+				mu.Lock()
+				if accountErr == nil {
+					accountErr = err
+				}
+				mu.Unlock()
+				return
+			}
+			if torrentRefusal(err) {
 				return
 			}
 			w.Log.Warn("classify", "id", p.ID, "err", err)
 			mu.Lock()
-			failed = true
+			if result.err == nil {
+				result.err = err
+			}
 			mu.Unlock()
 		})
 	}
 	wg.Wait()
-	return failed
+	if accountErr != nil {
+		result.err = accountErr
+	}
+	return result
 }
 
 // underBudget reports whether today's budget has room outside the Reserve.

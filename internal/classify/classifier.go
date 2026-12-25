@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"sync"
 	"time"
@@ -108,13 +109,37 @@ func errorKind(k string) metric.AddOption {
 	return metric.WithAttributes(attribute.String("sniffarr.classify.error", k))
 }
 
+// accountRefusal reports whether the endpoint returned 402 for insufficient
+// credit or 403 for a spent budget. A 403 can also concern one torrent, so the
+// Worker backs off without rewinding its cursor.
+func accountRefusal(err error) bool {
+	var apiErr *typesafe.Error
+	return errors.As(err, &apiErr) && (apiErr.Status == http.StatusPaymentRequired || apiErr.Status == http.StatusForbidden)
+}
+
+// torrentRefusal reports whether the endpoint rejected the torrent itself:
+// malformed (400), too large (413), or unprocessable (422).
+func torrentRefusal(err error) bool {
+	var apiErr *typesafe.Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.Status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
+
 // Classify asks the classifier about the torrent, reading its name for the
 // kind too when the kind is unknown, and records the answer and the reading
 // with the trigger, who asked:
 // store.TriggerWorker, store.TriggerSearch or store.TriggerTorznab. It
-// returns ErrBudget, without a request, once the day's budget is spent. A
-// torrent the classifier refuses as malformed is marked failed and never
-// asked about again.
+// returns ErrBudget, without a request, once the day's budget is spent. Only
+// a 400, 413 or 422 refusal marks the torrent failed and stops it being asked
+// about again. Every other refusal, including 402 and 403, leaves it
+// unclassified.
 func (j *Classifier) Classify(ctx context.Context, p store.Pending, trigger string) error {
 	_, err, _ := j.group.Do(strconv.FormatInt(p.ID, 10), func() (any, error) {
 		return nil, j.classify(ctx, p, trigger)
@@ -127,11 +152,10 @@ func (j *Classifier) classify(ctx context.Context, p store.Pending, trigger stri
 		return errors.Join(err, ErrBudget)
 	}
 	r, err := j.Model.Classify(ctx, Input{Name: p.Name, Size: p.Size, Files: p.Files, AskKind: !p.KindKnown})
-	var apiErr *typesafe.Error
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case errors.As(err, &apiErr) && apiErr.Permanent():
+	case torrentRefusal(err):
 		j.metrics().errors.Add(ctx, 1, errorKind("permanent"))
 		j.Log.Warn("classifier refused torrent", "id", p.ID, "err", err)
 		if err := j.Store.ClassifyFailed(ctx, p.ID, err.Error(), j.now()); err != nil {

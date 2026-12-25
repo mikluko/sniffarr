@@ -52,6 +52,8 @@ func TestQuestions(t *testing.T) {
 type fakeEndpoint struct {
 	*httptest.Server
 	requests, readings atomic.Int64
+	// refuse is answered for every request when nonzero.
+	refuse atomic.Int64
 	// status is answered for a request whose name contains the key.
 	status map[string]int
 	// overload is how many 529 answers come before the first 200.
@@ -89,6 +91,10 @@ func newFake(t *testing.T) *fakeEndpoint {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if code := int(f.refuse.Load()); code != 0 {
+			http.Error(w, `{"error":"account limit"}`, code)
 			return
 		}
 		name, _ := req.State["name"].(string)
