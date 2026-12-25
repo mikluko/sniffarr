@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.2] - 2026-12-25
+
+### Fixed
+
+- Each fetch priority and the peer lookups keep the newest 500,000 waiting orders, discarding the oldest beyond that bound and cutting an existing larger backlog down to it at the first start; sampled fetches are the lane that reaches it.
+
 ## [0.47.1] - 2026-12-25
 
 ### Fixed
@@ -1075,7 +1081,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.1...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.2...HEAD
+[0.47.2]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.1...v0.47.2
 [0.47.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.0...v0.47.1
 [0.47.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.46.0...v0.47.0
 [0.46.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.45.0...v0.46.0
