@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"sarak.sh/mikluko/sniffarr/internal/bus"
@@ -219,7 +220,8 @@ func TestSecondOrderOfHeld(t *testing.T) {
 	got, err := q.Take(2, 1, store.PrioritySample)
 	require.NoError(t, err)
 	require.Empty(t, got, "the promoted copy of a held hash is dropped")
-	require.Equal(t, uint64(1), streamMsgs(t, js))
+	assert.Eventually(t, func() bool { return streamMsgs(t, js) == 1 }, 10*time.Second, 10*time.Millisecond)
+	require.Equal(t, uint64(1), streamMsgs(t, js), "the duplicate order is acknowledged")
 }
 
 func TestRetrySchedule(t *testing.T) {
