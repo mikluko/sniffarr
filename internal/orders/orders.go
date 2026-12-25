@@ -317,7 +317,8 @@ func (q *Queue) Retry(ctx context.Context, o *Order, to bus.Lane, at time.Time) 
 }
 
 // Release hands every order owner holds back to the stream, the earliest
-// published first, so that they are redelivered in the order they were.
+// published first, so that those the stream still holds are redelivered in
+// the order they were. An order evicted while delivered is not redelivered.
 func (q *Queue) Release(owner int64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()

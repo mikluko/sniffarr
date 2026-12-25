@@ -127,6 +127,15 @@ const SightingsMaxAge = 24 * time.Hour
 // again with the same Nats-Msg-Id header is dropped as a duplicate.
 const OrdersDuplicates = 5 * time.Minute
 
+// FetchOrdersPerSubjectLimit is the most waiting orders FETCH_ORDERS keeps
+// on each subject. DiscardOld keeps the newest orders and discards the oldest
+// beyond the bound, including an existing larger backlog when the API starts.
+// Samples share SubjectFetchP3 and are the lane that reaches the bound. Every
+// scheduled retry has its own subject until it is due; once published to its
+// priority subject, it can be evicted like any other order. The bound limits
+// the backlog's volume and the work of recovering it at start.
+const FetchOrdersPerSubjectLimit int64 = 500_000
+
 // OrderAckWait is how long a delivered order neither acknowledged nor marked
 // in progress waits before it is delivered again.
 const OrderAckWait = 2 * time.Minute
@@ -136,8 +145,9 @@ const OrderAckWait = 2 * time.Minute
 const OrderInFlight = 1024
 
 // Streams returns the configurations of every stream. The order and result
-// streams are work queues without limits, so nothing is dropped unconsumed;
-// the order streams take scheduled messages on their retry subjects.
+// streams are work queues, so a consumer's acknowledgement removes its
+// messages. FETCH_ORDERS also applies FetchOrdersPerSubjectLimit on each
+// subject; the order streams take scheduled messages on their retry subjects.
 func Streams() []jetstream.StreamConfig {
 	queue := func(name string, subjects ...string) jetstream.StreamConfig {
 		return jetstream.StreamConfig{Name: name, Subjects: subjects, Retention: jetstream.WorkQueuePolicy, Storage: jetstream.FileStorage}
@@ -153,9 +163,11 @@ func Streams() []jetstream.StreamConfig {
 	}
 	sightings := queue(StreamSightings, SubjectSightAnnounce, SubjectSightSample)
 	sightings.Duplicates, sightings.MaxAge = SightingsDuplicates, SightingsMaxAge
+	fetch := orders(StreamFetchOrders, FetchLanes, SubjectFetchRetry)
+	fetch.MaxMsgsPerSubject = FetchOrdersPerSubjectLimit
 	return []jetstream.StreamConfig{
 		sightings,
-		orders(StreamFetchOrders, FetchLanes, SubjectFetchRetry),
+		fetch,
 		orders(StreamProbeOrders, ProbeLanes, SubjectProbeRetry),
 		queue(StreamFetchResults, SubjectFetchResults),
 		queue(StreamProbeResults, SubjectProbeResults),

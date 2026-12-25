@@ -106,3 +106,8 @@ without an infohash counted in none;
 first check after the probe), `idle` (no peer needed it and it uploaded
 nothing for `-seed-idle`) or `size` (oldest beyond `-seed-max-size`), all but
 `ratio` removals before the ratio.
+
+`sniffarr.queue.evictions` counts only the `no_peers` evictions recorded by
+the API, not orders discarded by the `FETCH_ORDERS` per-subject bound.
+`sniffarr.queue.depth` counts the orders still held, including delivered
+orders not yet acknowledged.

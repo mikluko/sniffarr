@@ -32,12 +32,16 @@ func TestStreams(t *testing.T) {
 			require.True(t, cfg.AllowMsgSchedules, cfg.Name)
 			require.Equal(t, jetstream.DiscardOld, cfg.Discard, "scheduling refuses DiscardNew")
 			require.Equal(t, OrdersDuplicates, cfg.Duplicates)
+			if cfg.Name == StreamFetchOrders {
+				require.Equal(t, FetchOrdersPerSubjectLimit, cfg.MaxMsgsPerSubject)
+			} else {
+				require.Zero(t, cfg.MaxMsgsPerSubject, cfg.Name)
+			}
 			fallthrough
 		default:
 			require.Zero(t, cfg.MaxMsgs, cfg.Name)
 			require.Zero(t, cfg.MaxBytes, cfg.Name)
 			require.Zero(t, cfg.MaxAge, cfg.Name)
-			require.Zero(t, cfg.MaxMsgsPerSubject, cfg.Name)
 		}
 	}
 	require.Len(t, seen, 4+len(FetchLanes)+len(ProbeLanes)+2)

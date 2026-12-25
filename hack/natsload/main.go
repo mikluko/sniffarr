@@ -76,9 +76,9 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	fs.SetOutput(stderr)
 	weights, batches, naks := "1,4,15,80", "1,16,64", "0,5,20"
 	fs.StringVar(&o.dir, "dir", "", "work directory for the stores; empty is a temporary one, removed at exit")
-	fs.IntVar(&o.orders, "orders", 1_000_000, "orders in the backlog")
+	fs.IntVar(&o.orders, "orders", 1_000_000, "orders to publish")
 	fs.IntVar(&o.size, "size", 128, "bytes of each order")
-	fs.StringVar(&weights, "weights", weights, "relative share of each priority, P0 to P3, in the backlog")
+	fs.StringVar(&weights, "weights", weights, "relative share of each priority, P0 to P3, in the published orders")
 	fs.IntVar(&o.workers, "workers", 8, "pullers, each on its own connection")
 	fs.StringVar(&batches, "batches", batches, "fetch batch sizes to drain with")
 	fs.StringVar(&naks, "naks", naks, "percentages of orders naked with -nak-delay on their first delivery")
@@ -303,8 +303,8 @@ func matrix(ctx context.Context, o options, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("fill: %w", err)
 	}
-	if _, err := fmt.Fprintf(stdout, "fill: %d orders in %s, %.0f/s, %.2f cores, heap peak %s, rss %s\n\n",
-		f.Orders, f.Elapsed.Round(time.Millisecond), float64(f.Orders)/f.Elapsed.Seconds(),
+	if _, err := fmt.Fprintf(stdout, "fill: published %d orders, kept %d in %s, %.0f published/s, %.2f cores, heap peak %s, rss %s\n\n",
+		o.orders, f.Orders, f.Elapsed.Round(time.Millisecond), float64(o.orders)/f.Elapsed.Seconds(),
 		f.Cores, mib(f.Heap), mib(f.MaxRSS)); err != nil {
 		return err
 	}
@@ -376,7 +376,7 @@ func (c *children) args(step, store string, extra []string) []string {
 }
 
 // restarts measures the start on stores left by a clean stop and by a kill,
-// holding the whole backlog or what is left once P0 to P2 are taken.
+// holding the retained backlog or what is left once P0 to P2 are taken.
 func (c *children) restarts(ctx context.Context, base, template string, stdout io.Writer) error {
 	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
 	_, _ = fmt.Fprintln(w, "store\tleft by\torders\tstart\tstop\tlive heap\trss\t")

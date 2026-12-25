@@ -79,8 +79,8 @@ func (n *node) msgs(ctx context.Context) (uint64, error) {
 	return info.State.Msgs, nil
 }
 
-// fill publishes orders fetch orders of size bytes, each to a priority drawn
-// by weights with a fixed seed.
+// fill publishes orders of size bytes, each to a priority drawn by weights
+// with a fixed seed.
 func fill(ctx context.Context, n *node, orders, size int, weights []int) error {
 	var failed atomic.Int64
 	js, err := jetstream.New(n.b.Conn,

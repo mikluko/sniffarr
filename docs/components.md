@@ -46,7 +46,9 @@ to NATS. [Probes](probes.md) tells how the probes are ordered and handed out. An
 goes away goes back to the stream at once, as does one held longer than
 `SNIFFARR_FETCH_LEASE`; the orders the API holds are marked in progress every
 30 seconds, so those an API that stopped without handing them back held go
-out again within 2 minutes. A fetch whose fetcher finds no peers, or fewer
+out again within 2 minutes. The [FETCH_ORDERS bound](#fetch_orders-bound)
+can instead evict an order, including one the API holds; an evicted order is
+not handed out again. A fetch whose fetcher finds no peers, or fewer
 than its `-min-peers`, is dropped at once. A fetch whose metadata times out
 is retried after a backoff, by a message scheduled on
 `sniffarr.orders.fetch.retry.<infohash>` that the server publishes as the
@@ -59,8 +61,6 @@ infohash whose sample waits orders it again at the announce's priority; the
 first of the two orders a fetcher takes is fetched, and the other is dropped
 when it comes out while the first is held, and otherwise fetched again to no
 effect: its metadata is stored already, and its failure retries nothing.
-Nothing bounds the orders waiting.
-
 What happens to an infohash is recorded in the store, `torrent_journal`, one
 row per event, most in the transaction of the change it records: ordered,
 as queued or, for a dead infohash, revived, handed out once per attempt and
@@ -277,6 +277,8 @@ seasons of a series all count towards it. It refreshes the distinct peers
 over the last 7 days of each torrent and each work at the same time, so a
 page can sort by them.
 
+## Broker and streams
+
 `-api` embeds a NATS server with JetStream, started before the API serves
 and shut down cleanly after it stops; no other component runs one or
 connects to it. Its
@@ -292,8 +294,29 @@ so an announce after a sample of the same infohash is kept, and keep one
 nobody consumed for a day, fetch and probe orders on a subject per
 priority, P0 to P3, the fetch orders with `sniffarr.orders.fetch.peers` for
 the peer lookups besides, and fetch and probe results. The order and result
-streams are work queues without limits: a message stays until a consumer
-acknowledges it. The order streams drop an order repeated within 5 minutes
+streams are work queues: a consumer's acknowledgement removes a message the
+stream still holds.
+
+### FETCH_ORDERS bound
+
+`FETCH_ORDERS` keeps the newest 500,000 waiting orders on each priority and
+peer-lookup subject and discards the oldest beyond that bound. Starting the
+API with a larger existing subject cuts it down to the newest 500,000.
+Samples share P3 and are the lane that reaches the bound. An eviction can
+remove an order the API has delivered but not acknowledged; a late result
+and the API's acknowledgement still complete normally. A scheduled retry
+stays on its own subject until it is due; once the server publishes it to
+its priority subject, newer orders can evict it like any other order.
+
+A dropped sample or announce queues the torrent again when it is next seen,
+after the usual five-minute sighting and order duplicate windows. A dropped
+Torznab listing or Radarr/Sonarr order does not come back from its source.
+An evicted sample leaves no stored or rejected state and is not kept out of
+the queue.
+
+### Delivery and retries
+
+The order streams drop an order repeated within 5 minutes
 under the same `Nats-Msg-Id`, and take scheduled messages on
 `sniffarr.orders.fetch.retry.<infohash>` and
 `sniffarr.orders.probe.retry.<infohash>`, a later one on the same subject
@@ -311,6 +334,8 @@ a leaf node, with `SNIFFARR_NATS_PASSWORD` or the `.creds` file
 `SNIFFARR_NATS_CREDS`. The streams stay on the embedded server, which passes
 no JetStream request upstream, and the API runs the same while the upstream
 is unreachable.
+
+## Sightings intake
 
 `-sniff` reports the infohashes it sights to the ingest API's `Sight`, which
 publishes them to the sightings stream and answers which of them are stored

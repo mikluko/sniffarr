@@ -228,6 +228,37 @@ func TestIntakePromotes(t *testing.T) {
 	require.Equal(t, []string{"sighted/queued"}, journal(t, f.st, store.Hash{2}))
 }
 
+func TestIntakeRequeuesEvictedSample(t *testing.T) {
+	f := newIntakeFixture(t)
+	for _, name := range []string{bus.StreamSightings, bus.StreamFetchOrders} {
+		s, err := f.js.Stream(t.Context(), name)
+		require.NoError(t, err)
+		info, err := s.Info(t.Context())
+		require.NoError(t, err)
+		cfg := info.Config
+		cfg.Duplicates = 100 * time.Millisecond
+		if name == bus.StreamFetchOrders {
+			cfg.MaxMsgsPerSubject = 1
+		}
+		_, err = f.js.CreateOrUpdateStream(t.Context(), cfg)
+		require.NoError(t, err)
+	}
+
+	f.sight(t, store.Sample, 1)
+	f.run(t)
+	f.sight(t, store.Sample, 2)
+	f.run(t)
+	require.Equal(t, []queuedOrder{{hash: 2, subject: bus.SubjectFetchP3}}, f.queued(t), "the second sample evicts the first")
+	held, err := f.st.Screen(t.Context(), []store.Hash{{1}}, f.now)
+	require.NoError(t, err)
+	require.Empty(t, held, "an evicted sample leaves no screening state in the store")
+
+	time.Sleep(150 * time.Millisecond)
+	f.sight(t, store.Sample, 1)
+	f.run(t)
+	require.Equal(t, []queuedOrder{{hash: 1, subject: bus.SubjectFetchP3}}, f.queued(t), "a sighting after the duplicate window queues the evicted sample again")
+}
+
 func TestIntakeMissingConsumer(t *testing.T) {
 	f := newIntakeFixture(t)
 	require.NoError(t, f.js.DeleteConsumer(t.Context(), bus.StreamSightings, bus.ConsumerSample))

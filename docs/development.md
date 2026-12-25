@@ -76,16 +76,22 @@ either way, such as a torrent nobody announced, prints `skip`.
 
 `hack/natsload` measures the fetch order stream on the NATS server `-api`
 embeds, started by the same broker code with the same streams and consumers.
-It publishes a backlog of `-orders` orders over the priority subjects, in the
-shares `-weights` gives P0 to P3, then drains a copy of that store for each
-case and prints a table per phase. Each step runs in a child process of its
-own.
+It publishes `-orders` orders over the priority subjects, in the shares
+`-weights` gives P0 to P3, then drains a copy of that store for each case
+and prints a table per phase. The real broker keeps the newest 500,000
+orders on each priority and discards older ones beyond that bound. Each step
+runs in a child process of its own.
 
 ```shell
 go run ./hack/natsload
 go run ./hack/natsload -orders 200000 -batches 16 -naks 0,20 -profiles tmp/natsload
 go run ./hack/natsload -orders 5000000 -drain=false
 ```
+
+With the default weights, these commands retain about 700,000, all 200,000
+and about 1,250,000 orders respectively. The fill report gives both the
+published and retained totals, and calculates its rate from the published
+total.
 
 - **Drains.** `-workers` pullers each connect in process on a connection of
   their own, and each fetches up to a batch from the highest priority that
@@ -103,8 +109,8 @@ go run ./hack/natsload -orders 5000000 -drain=false
   remove from it. `-profiles` keeps each drain's CPU profile for
   `go tool pprof`.
 - **Restarts.** The server starts on stores left by a clean stop and by
-  `SIGKILL`, holding the whole backlog or only the P3 orders left once P0
-  to P2 are taken. `start` is the broker's start with its recovery, and
+  `SIGKILL`, holding the retained backlog or only the P3 orders left once
+  P0 to P2 are taken. `start` is the broker's start with its recovery, and
   `live heap` the heap after it.
 
 ## Releases
