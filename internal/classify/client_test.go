@@ -162,6 +162,16 @@ func TestClientClassifyReads(t *testing.T) {
 	require.EqualValues(t, 1, f.readings.Load(), "source and audio ride the reading's second request")
 }
 
+func TestClientClassifyNameWithEmptyPart(t *testing.T) {
+	f := newFake(t)
+	f.title = "B"
+	r, err := f.client().Classify(context.Background(), Input{Name: "A / / B", AskKind: true})
+	require.NoError(t, err)
+	require.Equal(t, "movie", r.Kind)
+	require.NotNil(t, r.Reading)
+	require.Equal(t, "B", r.Reading.Title)
+}
+
 func TestClientClassifyKnownKind(t *testing.T) {
 	f := newFake(t)
 	r, err := f.client().Classify(context.Background(), Input{Name: "[rutor.info] Heat.1995.1080p.BluRay.REMUX"})
