@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-25
+
+### Fixed
+
+- The API no longer panics when classifying a torrent name with an empty slash-separated part, such as `A / / B`.
+
+### Security
+
+- sniffarr is built with Go 1.27.5 and golang.org/x/net 0.64.0, which fix the standard library and `golang.org/x/net` vulnerabilities govulncheck reports: GO-2026-6859, GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+
 ## [0.47.0] - 2026-11-25
 
 ### Added
@@ -1065,7 +1075,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.0...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.1...HEAD
+[0.47.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.0...v0.47.1
 [0.47.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.46.0...v0.47.0
 [0.46.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.45.0...v0.46.0
 [0.45.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.44.3...v0.45.0
