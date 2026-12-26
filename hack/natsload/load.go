@@ -79,6 +79,23 @@ func (n *node) msgs(ctx context.Context) (uint64, error) {
 	return info.State.Msgs, nil
 }
 
+// split returns the messages of the fetch order stream on the first prios
+// priorities and the rest of them.
+func (n *node) split(ctx context.Context, prios int) (taken, rest uint64, err error) {
+	s, err := n.b.JetStream.Stream(ctx, bus.StreamFetchOrders)
+	if err != nil {
+		return 0, 0, err
+	}
+	info, err := s.Info(ctx, jetstream.WithSubjectFilter(">"))
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, subject := range bus.FetchOrders[:prios] {
+		taken += info.State.Subjects[subject]
+	}
+	return taken, info.State.Msgs - taken, nil
+}
+
 // fill publishes orders of size bytes, each to a priority drawn by weights
 // with a fixed seed.
 func fill(ctx context.Context, n *node, orders, size int, weights []int) error {
@@ -140,7 +157,9 @@ type drainSpec struct {
 	nak      int
 	nakDelay time.Duration
 	// stall ends the drain when no order is delivered for that long, and
-	// limit when not all are delivered by then; 0 is no limit.
+	// limit when not all are delivered by then; 0 is no limit. Once all were
+	// delivered, a stream that stays unsettled and unchanged for stall fails
+	// the drain.
 	stall, limit time.Duration
 }
 
@@ -163,21 +182,23 @@ type counters struct {
 	last                            atomic.Int64
 }
 
-// drain takes every order pending on the first s.prios priorities, each
-// worker fetching from the highest priority with any, acking each order or,
-// on its first delivery, naking s.nak percent of them; it returns once all
-// were delivered and the stream holds only the naked ones, or on a stall or
-// the limit.
+// drain takes every order on the first s.prios priorities, none of them
+// delivered before, each worker fetching from the highest priority with any,
+// acking each order or, on its first delivery, naking s.nak percent of them;
+// it returns once all were delivered and the stream holds only the naked ones,
+// or on a stall or the limit.
 func drain(ctx context.Context, n *node, s drainSpec) (drainStats, error) {
 	var st drainStats
-	var err error
-	if st.Total, err = setConsumers(ctx, n, s); err != nil {
+	if err := setConsumers(ctx, n, s); err != nil {
 		return st, err
 	}
-	before, err := n.msgs(ctx)
+	// The consumers' NumPending trails a publish's acknowledgement, so the
+	// orders are counted in the stream.
+	total, rest, err := n.split(ctx, s.prios)
 	if err != nil {
 		return st, err
 	}
+	st.Total = total
 	var c counters
 	t0 := time.Now()
 	c.last.Store(t0.UnixNano())
@@ -187,7 +208,7 @@ func drain(ctx context.Context, n *node, s drainSpec) (drainStats, error) {
 	for range s.workers {
 		g.Go(func() error { return pull(gctx, n, s, &c) })
 	}
-	end, stalled, werr := watch(gctx, n, s, &c, t0, st.Total, before-st.Total)
+	end, stalled, werr := watch(gctx, n, s, &c, t0, total, rest)
 	cancel()
 	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
 		return st, err
@@ -200,14 +221,12 @@ func drain(ctx context.Context, n *node, s drainSpec) (drainStats, error) {
 	}
 	st.Stalled, st.Elapsed = stalled, end.Sub(t0)
 	st.Delivered, st.Acked, st.Naked, st.Errors = c.delivered.Load(), c.acked.Load(), c.naked.Load(), c.errors.Load()
-	st.AckPending, err = ackPending(ctx, n, s.prios)
+	st.AckPending, _, err = pending(ctx, n, s.prios)
 	return st, err
 }
 
-// setConsumers sets s.maxAckPending on the consumers a drain takes and
-// returns the orders pending on them.
-func setConsumers(ctx context.Context, n *node, s drainSpec) (uint64, error) {
-	var total uint64
+// setConsumers sets s.maxAckPending on the consumers a drain takes.
+func setConsumers(ctx context.Context, n *node, s drainSpec) error {
 	cfgs := bus.Consumers()[bus.StreamFetchOrders]
 	for p := range s.prios {
 		i := slices.IndexFunc(cfgs, func(c jetstream.ConsumerConfig) bool { return c.Durable == bus.OrderConsumers[p] })
@@ -215,19 +234,17 @@ func setConsumers(ctx context.Context, n *node, s drainSpec) (uint64, error) {
 		if s.maxAckPending > 0 {
 			cfg.MaxAckPending = s.maxAckPending
 		}
-		c, err := n.b.JetStream.CreateOrUpdateConsumer(ctx, bus.StreamFetchOrders, cfg)
-		if err != nil {
-			return 0, err
+		if _, err := n.b.JetStream.CreateOrUpdateConsumer(ctx, bus.StreamFetchOrders, cfg); err != nil {
+			return err
 		}
-		total += c.CachedInfo().NumPending
 	}
-	return total, nil
+	return nil
 }
 
 // watch returns the time by which all total orders were delivered and the
 // stream held only the rest left untaken and the naked ones; on a stall or
 // the limit, the time of the last first delivery and true; when ctx ends,
-// the zero time.
+// the zero time. With all delivered, it fails as settle does.
 func watch(ctx context.Context, n *node, s drainSpec, c *counters, t0 time.Time, total, rest uint64) (time.Time, bool, error) {
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
@@ -239,14 +256,8 @@ func watch(ctx context.Context, n *node, s drainSpec, c *counters, t0 time.Time,
 		}
 		last := time.Unix(0, c.last.Load())
 		if uint64(c.delivered.Load()) >= total {
-			left, err := n.msgs(ctx)
-			if err != nil {
-				return time.Time{}, false, err
-			}
-			if left == rest+uint64(c.naked.Load()) {
-				return time.Now(), false, nil
-			}
-			continue
+			end, err := settle(ctx, n, s, c, tick.C, total, rest)
+			return end, false, err
 		}
 		if time.Since(last) > s.stall || (s.limit > 0 && time.Since(t0) > s.limit) {
 			return last, true, nil
@@ -254,17 +265,60 @@ func watch(ctx context.Context, n *node, s drainSpec, c *counters, t0 time.Time,
 	}
 }
 
-// ackPending sums the pending acks of the first prios consumers.
-func ackPending(ctx context.Context, n *node, prios int) (int, error) {
-	sum := 0
+// settle returns the time by which the stream held only the rest left untaken
+// and the naked ones, or, when ctx ends, the zero time. It fails once the
+// stream has held the same other number of messages for s.stall.
+func settle(ctx context.Context, n *node, s drainSpec, c *counters, tick <-chan time.Time, total, rest uint64) (time.Time, error) {
+	var held uint64
+	changed := time.Now()
+	for {
+		left, err := n.msgs(ctx)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if left == rest+uint64(c.naked.Load()) {
+			return time.Now(), nil
+		}
+		if left != held {
+			held, changed = left, time.Now()
+		}
+		if time.Since(changed) > s.stall {
+			return time.Time{}, unsettled(ctx, n, s, c, left, total, rest)
+		}
+		select {
+		case <-ctx.Done():
+			return time.Time{}, nil
+		case <-tick:
+		}
+	}
+}
+
+// unsettled is the error of a stream that holds left messages with all total
+// orders delivered.
+func unsettled(ctx context.Context, n *node, s drainSpec, c *counters, left, total, rest uint64) error {
+	ack, undelivered, err := pending(ctx, n, s.prios)
+	if err != nil {
+		return err
+	}
+	naked := uint64(c.naked.Load())
+	return fmt.Errorf("stream did not settle in %s: holds %d messages, want %d (%d untaken + %d naked); "+
+		"delivered %d of %d, acked %d, errors %d; consumers: %d ack pending, %d undelivered",
+		s.stall, left, rest+naked, rest, naked,
+		c.delivered.Load(), total, c.acked.Load(), c.errors.Load(), ack, undelivered)
+}
+
+// pending sums the pending acks and the undelivered orders of the first prios
+// consumers.
+func pending(ctx context.Context, n *node, prios int) (ack int, undelivered uint64, err error) {
 	for p := range prios {
 		con, err := n.b.JetStream.Consumer(ctx, bus.StreamFetchOrders, bus.OrderConsumers[p])
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		sum += con.CachedInfo().NumAckPending
+		ack += con.CachedInfo().NumAckPending
+		undelivered += con.CachedInfo().NumPending
 	}
-	return sum, nil
+	return ack, undelivered, nil
 }
 
 // pull is one worker of drain.

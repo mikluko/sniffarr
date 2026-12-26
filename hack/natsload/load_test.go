@@ -58,6 +58,50 @@ func TestDrainStallsOnNakedPending(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestDrainLeavesUntakenPriorities(t *testing.T) {
+	n := openTest(t, t.TempDir())
+	require.NoError(t, fill(t.Context(), n, 100, 64, []int{1, 0, 0, 1}))
+	total, rest, err := n.split(t.Context(), 1)
+	require.NoError(t, err)
+	require.Equal(t, uint64(100), total+rest)
+
+	st, err := drain(t.Context(), n, drainSpec{workers: 2, batch: 16, prios: 1, stall: 5 * time.Second})
+	require.NoError(t, err)
+	require.False(t, st.Stalled)
+	require.Equal(t, total, st.Total)
+	left, err := n.msgs(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, rest, left)
+	_, err = n.close(t.Context())
+	require.NoError(t, err)
+}
+
+func TestWatchFailsOnLostAck(t *testing.T) {
+	n := openTest(t, t.TempDir())
+	require.NoError(t, fill(t.Context(), n, 10, 64, []int{1, 0, 0, 0}))
+	s := drainSpec{prios: 1, stall: 500 * time.Millisecond}
+	con, err := n.b.JetStream.Consumer(t.Context(), bus.StreamFetchOrders, bus.OrderConsumers[0])
+	require.NoError(t, err)
+	batch, err := con.FetchNoWait(10)
+	require.NoError(t, err)
+	var c counters
+	for m := range batch.Messages() {
+		if c.delivered.Load() == 0 {
+			c.delivered.Add(1)
+			continue
+		}
+		handle(m, s, &c)
+	}
+	require.NoError(t, batch.Error())
+	c.last.Store(time.Now().UnixNano())
+
+	_, _, err = watch(t.Context(), n, s, &c, time.Now(), 10, 0)
+	require.EqualError(t, err, "stream did not settle in 500ms: holds 1 messages, want 0 (0 untaken + 0 naked); "+
+		"delivered 10 of 10, acked 9, errors 0; consumers: 1 ack pending, 0 undelivered")
+	_, err = n.close(t.Context())
+	require.NoError(t, err)
+}
+
 func TestNaked(t *testing.T) {
 	k := 0
 	for seq := range uint64(10000) {

@@ -83,7 +83,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&batches, "batches", batches, "fetch batch sizes to drain with")
 	fs.StringVar(&naks, "naks", naks, "percentages of orders naked with -nak-delay on their first delivery")
 	fs.DurationVar(&o.nakDelay, "nak-delay", 10*time.Minute, "delay of each nak")
-	fs.DurationVar(&o.stall, "stall", 10*time.Second, "a drain that delivers nothing for this long ends as stalled")
+	fs.DurationVar(&o.stall, "stall", 10*time.Second, "a drain that delivers nothing for this long ends as stalled; one whose stream then stays unsettled this long fails")
 	fs.DurationVar(&o.limit, "limit", 3*time.Minute, "a drain that has not delivered every order by then ends as stalled")
 	fs.StringVar(&o.profiles, "profiles", "", "directory to write each drain's CPU profile to; empty writes none")
 	fs.BoolVar(&o.restart, "restart", true, "measure the server's start on stores left by a clean stop and by a kill")
