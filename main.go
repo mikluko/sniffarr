@@ -79,7 +79,12 @@ func run(ctx context.Context, cfg config, log *slog.Logger) error {
 	if cfg.waitAPI {
 		return waitapi.Run(ctx, &http.Client{Timeout: waitapi.Interval}, cfg.client.URL, build.Server("sniffarr"), waitapi.Interval, log)
 	}
-	a := fx.New(options(cfg, log)...)
+	opts := options(cfg, log)
+	var b *broker.Broker
+	if cfg.on.api {
+		opts = append(opts, fx.Populate(&b))
+	}
+	a := fx.New(opts...)
 	if err := a.Err(); err != nil {
 		return err
 	}
@@ -96,10 +101,17 @@ func run(ctx context.Context, cfg config, log *slog.Logger) error {
 			failed = fmt.Errorf("a component failed: exit code %d", sig.ExitCode)
 		}
 	}
-	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.StopTimeout())
-	defer cancel()
-	if err := a.Stop(stop); err != nil {
+	if err := stop(ctx, a, b); err != nil {
 		return err
 	}
 	return failed
+}
+
+// stop stops a within its stop timeout and then closes b, which may be nil:
+// fx runs no stop hook past the timeout, the broker's among them.
+func stop(ctx context.Context, a *fx.App, b *broker.Broker) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.StopTimeout())
+	defer cancel()
+	defer b.Close()
+	return a.Stop(ctx)
 }

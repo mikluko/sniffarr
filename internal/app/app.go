@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"time"
 
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxevent"
@@ -82,9 +83,13 @@ func Go(lc fx.Lifecycle, sd fx.Shutdowner, log *slog.Logger, name string, fn fun
 	})
 }
 
-// Serve opens each listener at start and serves srv on it until stop; a
-// listener that does not open fails the start, and a Serve that fails
-// shuts the process down with exit code 1.
+// stopGrace is how long Serve's stop waits for the requests in flight.
+const stopGrace = 5 * time.Second
+
+// Serve opens each listener at start and serves srv on it until stop, which
+// waits stopGrace for the requests in flight and then closes their
+// connections; a listener that does not open fails the start, and a Serve
+// that fails shuts the process down with exit code 1.
 func Serve(lc fx.Lifecycle, sd fx.Shutdowner, log *slog.Logger, name string, srv *http.Server, listen ...func() (net.Listener, error)) {
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
@@ -103,7 +108,16 @@ func Serve(lc fx.Lifecycle, sd fx.Shutdowner, log *slog.Logger, name string, srv
 			}
 			return nil
 		},
-		OnStop: srv.Shutdown,
+		OnStop: func(ctx context.Context) error {
+			wait, cancel := context.WithTimeout(ctx, stopGrace)
+			defer cancel()
+			err := srv.Shutdown(wait)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			log.Info(name+": closing the connections of requests still open", "waited", stopGrace)
+			return srv.Close()
+		},
 	})
 }
 

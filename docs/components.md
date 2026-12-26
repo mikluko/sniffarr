@@ -286,7 +286,10 @@ page can sort by them.
 
 `-api` embeds a NATS server with JetStream, started before the API serves
 and shut down cleanly after it stops; no other component runs one or
-connects to it. Its
+connects to it. A stop waits 5 seconds for the API's requests in flight, then
+closes their connections, the streams of its clients among them, and the
+server shuts down even where another component overruns the 15 seconds the
+stop has. Its
 store is the directory `SNIFFARR_NATS_DIR`, by default `nats` beside the
 SQLite database, so it shares the API's volume. The start of `-api` allows
 up to 5 minutes for the server to recover its store, on top of the 15

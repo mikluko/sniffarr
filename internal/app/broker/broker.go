@@ -126,8 +126,17 @@ func (b *Broker) Connect(opts ...nats.Option) (*nats.Conn, error) {
 	return nats.Connect("", append([]nats.Option{nats.InProcessServer(b.srv), nats.UserInfo(apiUser, b.password)}, opts...)...)
 }
 
-// stop drains the API's connection, until ctx ends, then shuts the server
-// down and waits for it.
+// Close shuts the server down and waits for it to close its store. It does
+// nothing before start, and may run after the module's stop or beside it.
+func (b *Broker) Close() {
+	if b == nil || b.srv == nil {
+		return
+	}
+	b.srv.Shutdown()
+	b.srv.WaitForShutdown()
+}
+
+// stop drains the API's connection, until ctx ends, then closes the server.
 func (b *Broker) stop(ctx context.Context) error {
 	var err error
 	if err = b.Conn.Drain(); err == nil {
@@ -138,8 +147,7 @@ func (b *Broker) stop(ctx context.Context) error {
 		}
 	}
 	b.Conn.Close()
-	b.srv.Shutdown()
-	b.srv.WaitForShutdown()
+	b.Close()
 	return err
 }
 

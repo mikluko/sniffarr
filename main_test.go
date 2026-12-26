@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	sniffarrv1 "sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1"
 	"sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1/sniffarrv1connect"
 	"sarak.sh/mikluko/sniffarr/internal/app/broker"
+	"sarak.sh/mikluko/sniffarr/internal/bus"
 )
 
 func TestGraph(t *testing.T) {
@@ -59,6 +61,40 @@ func TestGraph(t *testing.T) {
 func TestStartTimeout(t *testing.T) {
 	require.Equal(t, fx.DefaultTimeout+broker.RecoveryBudget, startTimeout(components{api: true, ui: true}))
 	require.Equal(t, fx.DefaultTimeout, startTimeout(components{ui: true, sniff: true, fetch: true}))
+}
+
+func TestStopClosesBrokerBesideASlowComponent(t *testing.T) {
+	cfg := broker.Config{Dir: t.TempDir()}
+	start := func(log *slog.Logger, opts ...fx.Option) (*fx.App, *broker.Broker) {
+		var b *broker.Broker
+		a := fx.New(append(opts, fx.Supply(cfg, log), fx.NopLogger, broker.Module, fx.Populate(&b))...)
+		require.NoError(t, a.Start(t.Context()))
+		return a, b
+	}
+	publish := func(b *broker.Broker) {
+		_, err := b.JetStream.Publish(t.Context(), bus.SubjectFetchP1, []byte("order"))
+		require.NoError(t, err)
+	}
+	quiet := slog.New(slog.DiscardHandler)
+
+	// Only a store with a state index from an earlier stop can be found
+	// rebuilt.
+	a, b := start(quiet)
+	publish(b)
+	require.NoError(t, stop(t.Context(), a, b))
+
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	a, b = start(quiet, fx.StopTimeout(time.Second), fx.Invoke(func(lc fx.Lifecycle, _ *broker.Broker) {
+		lc.Append(fx.StopHook(func() { <-release }))
+	}))
+	publish(b)
+	require.ErrorIs(t, stop(t.Context(), a, b), context.DeadlineExceeded)
+
+	var logs bytes.Buffer
+	a, b = start(slog.New(slog.NewTextHandler(&logs, nil)))
+	require.NoError(t, stop(t.Context(), a, b))
+	require.NotContains(t, logs.String(), "Recovering stream state")
 }
 
 // freeAddr is a loopback address nothing listens on.
