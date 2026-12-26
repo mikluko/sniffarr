@@ -112,25 +112,32 @@ func (m *Matcher) Matchable(ctx context.Context, keys []string) ([]store.TitleKe
 // fetched yet fetches them as Details does; when that fails the work stays
 // without them for Worker's backfill.
 func (m *Matcher) Match(ctx context.Context, k store.TitleKey, trigger string) error {
-	_, err, _ := m.group.Do(k.Key, func() (any, error) {
-		return nil, m.match(ctx, k, trigger)
-	})
+	_, err := m.matchShared(ctx, k, trigger)
 	return err
 }
 
-func (m *Matcher) match(ctx context.Context, k store.TitleKey, trigger string) error {
-	f, err := m.find(ctx, k)
+// matchShared is Match, reporting too whether the Chooser answered.
+func (m *Matcher) matchShared(ctx context.Context, k store.TitleKey, trigger string) (bool, error) {
+	v, err, _ := m.group.Do(k.Key, func() (any, error) {
+		return m.match(ctx, k, trigger)
+	})
+	answered, _ := v.(bool)
+	return answered, err
+}
+
+func (m *Matcher) match(ctx context.Context, k store.TitleKey, trigger string) (answered bool, err error) {
+	f, answered, err := m.find(ctx, k)
 	var tErr *Error
 	switch {
 	case errors.As(err, &tErr) && tErr.Permanent():
 		f = store.Found{Error: tErr.Error()}
 	case err != nil:
-		return err
+		return answered, err
 	}
 	f.Trigger = trigger
 	work, detailed, err := m.Store.RecordMatch(ctx, k.Key, f, m.now())
 	if err != nil {
-		return fmt.Errorf("record match: %w", err)
+		return answered, fmt.Errorf("record match: %w", err)
 	}
 	layer := f.Layer
 	if layer == "" {
@@ -138,16 +145,16 @@ func (m *Matcher) match(ctx context.Context, k store.TitleKey, trigger string) e
 	}
 	m.count(ctx, layer)
 	if f.Hit == nil || detailed {
-		return nil
+		return answered, nil
 	}
 	err = m.Details(ctx, store.Due{Work: work, Type: f.Hit.Type, TMDBID: f.Hit.TMDBID})
 	switch {
 	case ctx.Err() != nil:
-		return ctx.Err()
+		return answered, ctx.Err()
 	case err != nil:
 		m.Log.Warn("fetch details", "key", k.Key, "err", err)
 	}
-	return nil
+	return answered, nil
 }
 
 // Details fetches the details of the work in every language and records
@@ -224,12 +231,12 @@ func workOf(k store.TitleKey) work {
 }
 
 // find returns what looking the key up found, with a nil Hit when nothing
-// fits.
-func (m *Matcher) find(ctx context.Context, k store.TitleKey) (store.Found, error) {
+// fits, and whether the Chooser answered.
+func (m *Matcher) find(ctx context.Context, k store.TitleKey) (store.Found, bool, error) {
 	w := workOf(k)
 	found, err := m.search(ctx, w)
 	if err != nil {
-		return store.Found{}, err
+		return store.Found{}, false, err
 	}
 	var fits []fit
 	for _, c := range found {
@@ -237,10 +244,13 @@ func (m *Matcher) find(ctx context.Context, k store.TitleKey) (store.Found, erro
 			fits = append(fits, f)
 		}
 	}
-	var pick fit
+	var (
+		pick     fit
+		answered bool
+	)
 	switch {
 	case len(fits) == 0:
-		return store.Found{}, nil
+		return store.Found{}, false, nil
 	case len(fits) == 1:
 		pick = fits[0]
 		pick.layer = store.LayerTMDB
@@ -248,11 +258,13 @@ func (m *Matcher) find(ctx context.Context, k store.TitleKey) (store.Found, erro
 		pick = fits[dominant(fits)]
 		pick.confidence, pick.layer = dominantConfidence, store.LayerTMDB
 	case m.Chooser == nil:
-		return store.Found{}, nil
+		return store.Found{}, false, nil
 	default:
 		var ok bool
-		if pick, ok, err = m.choose(ctx, k, fits); err != nil || !ok {
-			return store.Found{}, err
+		pick, ok, err = m.choose(ctx, k, fits)
+		answered = err == nil
+		if err != nil || !ok {
+			return store.Found{}, answered, err
 		}
 	}
 	typ := store.TypeMovie
@@ -260,7 +272,7 @@ func (m *Matcher) find(ctx context.Context, k store.TitleKey) (store.Found, erro
 		typ = store.TypeTV
 	}
 	h := hit(typ, pick.c.lang, pick.c.Candidate)
-	return store.Found{Hit: &h, Confidence: pick.confidence, Layer: pick.layer}, nil
+	return store.Found{Hit: &h, Confidence: pick.confidence, Layer: pick.layer}, answered, nil
 }
 
 // hit is the store's hit of a candidate of the type found in the language,

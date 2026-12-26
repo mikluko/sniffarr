@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -28,7 +30,8 @@ type Worker struct {
 	Matcher     *Matcher
 	Concurrency int
 	// Poll is how long the Worker waits when nothing is due or after a
-	// failed match or fetch.
+	// failed match or fetch. A classify.AccountRefusal is waited out by
+	// classify.AccountWait instead, which any answer of the Chooser resets.
 	Poll time.Duration
 	// Budget, when set, holds matching back while its spending leaves no
 	// room outside Reserve percent; fetching details spends none.
@@ -45,20 +48,43 @@ func (w *Worker) Run(ctx context.Context) error {
 	return g.Wait()
 }
 
-// match matches the title keys due for a match until ctx is done.
+// match matches the title keys due for a match until ctx is done. A key the
+// classifier's account refused is left out until no other key is due.
 func (w *Worker) match(ctx context.Context) error {
+	wait := classify.AccountWait{Poll: w.Poll, Log: w.Log}
+	refused := map[string]bool{}
 	for {
 		if err := w.waitBudget(ctx); err != nil {
 			return err
 		}
-		keys, err := w.Matcher.Unmatched(ctx, nil, w.batch())
+		keys, err := w.Matcher.Unmatched(ctx, nil, w.batch()+len(refused))
 		if err != nil && ctx.Err() == nil {
 			w.Log.Error("list unmatched titles", "err", err)
 		}
-		if len(keys) == 0 || err != nil || w.matchAll(ctx, keys) {
+		keys = slices.DeleteFunc(keys, func(k store.TitleKey) bool { return refused[k.Key] })
+		keys = keys[:min(len(keys), w.batch())]
+		if len(keys) == 0 || err != nil {
+			clear(refused)
 			if err := sleep(ctx, w.Poll); err != nil {
 				return err
 			}
+			continue
+		}
+		result := w.matchAll(ctx, keys)
+		for _, key := range result.refused {
+			refused[key] = true
+		}
+		if result.answered {
+			wait.Reset()
+		}
+		switch {
+		case result.refusal != nil:
+			err = wait.Sleep(ctx, result.refusal)
+		case result.failed:
+			err = sleep(ctx, w.Poll)
+		}
+		if err != nil {
+			return err
 		}
 	}
 }
@@ -71,10 +97,16 @@ func (w *Worker) backfill(ctx context.Context) error {
 		if err != nil && ctx.Err() == nil {
 			w.Log.Error("list matches without details", "err", err)
 		}
-		failed := run(ctx, w.Concurrency, due, w.Matcher.Details, func(d store.Due, err error) {
-			w.Log.Warn("fetch details", "type", d.Type, "id", d.TMDBID, "err", err)
+		var failed atomic.Bool
+		_, _ = classify.Dispatch(ctx, w.Concurrency, due, nil, func(d store.Due) error {
+			err := w.Matcher.Details(ctx, d)
+			if err != nil && ctx.Err() == nil {
+				w.Log.Warn("fetch details", "type", d.Type, "id", d.TMDBID, "err", err)
+				failed.Store(true)
+			}
+			return err
 		})
-		if len(due) == 0 || err != nil || failed {
+		if len(due) == 0 || err != nil || failed.Load() {
 			if err := sleep(ctx, w.Poll); err != nil {
 				return err
 			}
@@ -87,48 +119,43 @@ func (w *Worker) batch() int {
 	return 4 * max(w.Concurrency, 1)
 }
 
-// matchAll matches the keys and reports whether any match failed.
-func (w *Worker) matchAll(ctx context.Context, keys []store.TitleKey) bool {
-	match := func(ctx context.Context, k store.TitleKey) error { return w.Matcher.Match(ctx, k, store.TriggerWorker) }
-	return run(ctx, w.Concurrency, keys, match, func(k store.TitleKey, err error) {
-		if !errors.Is(err, classify.ErrBudget) {
-			w.Log.Warn("match title", "key", k.Key, "err", err)
-		}
-	})
+// matchResult is what a batch did.
+type matchResult struct {
+	refused  []string
+	refusal  error
+	answered bool
+	failed   bool
 }
 
-// run calls f on every item, at most concurrency at a time, tells fail of
-// each call that failed, and reports whether any did. Failures after ctx is
-// done are not failures.
-func run[T any](ctx context.Context, concurrency int, items []T, f func(context.Context, T) error, fail func(T, error)) bool {
+// matchAll matches the keys, starting no more once the classifier's account
+// refuses one.
+func (w *Worker) matchAll(ctx context.Context, keys []store.TitleKey) matchResult {
 	var (
-		wg     sync.WaitGroup
 		mu     sync.Mutex
-		failed bool
+		result matchResult
 	)
-	sem := make(chan struct{}, max(concurrency, 1))
-	for _, item := range items {
-		select {
-		case <-ctx.Done():
-		case sem <- struct{}{}:
-		}
+	_, refusal := classify.Dispatch(ctx, w.Concurrency, keys, nil, func(k store.TitleKey) error {
+		answered, err := w.Matcher.matchShared(ctx, k, store.TriggerWorker)
 		if ctx.Err() != nil {
-			break
+			return err
 		}
-		wg.Go(func() {
-			defer func() { <-sem }()
-			err := f(ctx, item)
-			if err == nil || ctx.Err() != nil {
-				return
+		mu.Lock()
+		defer mu.Unlock()
+		result.answered = result.answered || answered
+		switch {
+		case err == nil:
+		case classify.AccountRefusal(err):
+			result.refused = append(result.refused, k.Key)
+		default:
+			result.failed = true
+			if !errors.Is(err, classify.ErrBudget) {
+				w.Log.Warn("match title", "key", k.Key, "err", err)
 			}
-			fail(item, err)
-			mu.Lock()
-			failed = true
-			mu.Unlock()
-		})
-	}
-	wg.Wait()
-	return failed
+		}
+		return err
+	})
+	result.refusal = refusal
+	return result
 }
 
 // waitBudget returns once the Budget has room, sleeping until the next UTC

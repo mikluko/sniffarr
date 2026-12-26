@@ -109,14 +109,6 @@ func errorKind(k string) metric.AddOption {
 	return metric.WithAttributes(attribute.String("sniffarr.classify.error", k))
 }
 
-// accountRefusal reports whether the endpoint returned 402 for insufficient
-// credit or 403 for a spent budget. A 403 can also concern one torrent, so the
-// Worker backs off without rewinding its cursor.
-func accountRefusal(err error) bool {
-	var apiErr *typesafe.Error
-	return errors.As(err, &apiErr) && (apiErr.Status == http.StatusPaymentRequired || apiErr.Status == http.StatusForbidden)
-}
-
 // torrentRefusal reports whether the endpoint rejected the torrent itself:
 // malformed (400), too large (413), or unprocessable (422).
 func torrentRefusal(err error) bool {

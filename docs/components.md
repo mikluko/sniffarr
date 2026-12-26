@@ -214,8 +214,10 @@ TMDB popularity of at least 20 and ten times every other's is; else the
 classifier picks
 one or none, shown each fit's titles, year, language, countries, popularity,
 votes and the first sentence of its overview, within the classifier's daily
-budget and its search reserve. With the classifier off several fits with no
-such favourite match nothing. A key that matched nothing is looked up again
+budget and its search reserve. After a 402 or 403 the background matcher backs
+off as the background classifier does, and leaves the refused key aside until
+no other is due. With the classifier off several fits with no such favourite
+match nothing. A key that matched nothing is looked up again
 after `SNIFFARR_TMDB_RETRY`, and one that matched never is; `RequestMatch`,
 the release card's button, looks a key that matched nothing up at once.
 
