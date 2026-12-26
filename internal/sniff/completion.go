@@ -10,6 +10,9 @@ import (
 // record is known incomplete, so a torrent added on it gets no initial piece
 // check, and marking a piece incomplete or unknown writes only to forget a
 // record. A probe downloads a few pieces of a torrent of thousands.
+//
+// A complete piece is written through a pc that buffers, as bolt's does, so
+// it survives the process being killed once Set returns.
 func completeOnly(pc storage.PieceCompletion) storage.PieceCompletion {
 	return completeOnlyCompletion{pc}
 }
@@ -28,7 +31,7 @@ func (c completeOnlyCompletion) Get(pk metainfo.PieceKey) (storage.Completion, e
 
 func (c completeOnlyCompletion) Set(pk metainfo.PieceKey, complete g.Option[bool]) error {
 	if complete.Ok && complete.Value {
-		return c.PieceCompletion.Set(pk, complete)
+		return c.setComplete(pk)
 	}
 	got, err := c.PieceCompletion.Get(pk)
 	if err != nil {
@@ -38,6 +41,16 @@ func (c completeOnlyCompletion) Set(pk metainfo.PieceKey, complete g.Option[bool
 		return nil
 	}
 	return c.PieceCompletion.Set(pk, g.None[bool]())
+}
+
+func (c completeOnlyCompletion) setComplete(pk metainfo.PieceKey) error {
+	if err := c.PieceCompletion.Set(pk, g.Some(true)); err != nil {
+		return err
+	}
+	if cp, ok := c.PieceCompletion.(storage.PieceCompletionCheckpointer); ok {
+		return cp.Checkpoint([]metainfo.PieceKey{pk})
+	}
+	return nil
 }
 
 func (c completeOnlyCompletion) Persistent() bool {

@@ -162,6 +162,26 @@ func TestStartDiscardsTheSeedsPastTheirLimits(t *testing.T) {
 	require.False(t, c.Complete, "the piece completion is cleared")
 }
 
+func TestProbedPieceSurvivesAKill(t *testing.T) {
+	const pieceLength = 1 << 14
+	h, peer := dataSeed(t, "Coraline.2009.2160p.mkv", testMKV(16*pieceLength), pieceLength)
+	dir := t.TempDir()
+	n := started(t, NetworkConfig{Port: freePort(t), Passive: true, FetchTimeout: 10 * time.Second, Seed: SeederConfig{Dir: dir}}, [20]byte{})
+	n.swarm = peerSwarm{swarm: n.swarm, peer: peer.Addr.(netip.AddrPort)}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, err := n.Probe(ctx, h, 4*pieceLength)
+	require.NoError(t, err)
+
+	killed := t.TempDir()
+	require.NoError(t, os.CopyFS(killed, os.DirFS(dir)), "what a kill leaves, n not being closed")
+	again := started(t, NetworkConfig{Port: freePort(t), Passive: true, FetchTimeout: 10 * time.Second, Seed: SeederConfig{Dir: killed}}, [20]byte{})
+	require.True(t, again.seeder.Has(h))
+	restored, ok := again.client.Torrent(metainfo.Hash(h))
+	require.True(t, ok)
+	require.True(t, restored.Piece(0).State().Complete, "the probed piece is still seeded")
+}
+
 func TestClientSeedIsNeededByAPeerLackingItsPieces(t *testing.T) {
 	const pieceLength = 1 << 14
 	h, peer := dataSeed(t, "Coraline.2009.2160p.mkv", testMKV(16*pieceLength), pieceLength)
