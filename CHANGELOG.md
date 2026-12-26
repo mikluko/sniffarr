@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-26
+
+### Changed
+
+- A probe keeps the data of a single-file v2 or hybrid torrent at `<name>`, not `<name>/<name>`, and drops the seeds an earlier version stored the old way, deleting their data, at the first start.
+
+### Fixed
+
+- The background title matcher waits with a growing backoff after classifier credit or spending-limit refusals, without blocking other titles.
+
+### Security
+
+- A peer can no longer end a fetcher or a probe with a `ut_holepunch` message sent without announcing the extension: sniffarr is built with anacrolix/torrent v1.66.2, which fixes this, GHSA-c5j3-3rp9-c4rv, and further crashes a peer or a crafted torrent could cause.
+
 ## [0.47.3] - 2026-12-25
 
 ### Fixed
@@ -1088,7 +1102,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.3...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.48.0...HEAD
+[0.48.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.3...v0.48.0
 [0.47.3]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.2...v0.47.3
 [0.47.2]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.1...v0.47.2
 [0.47.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.0...v0.47.1
