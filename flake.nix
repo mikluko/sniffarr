@@ -60,7 +60,7 @@
               ./internal
             ];
           };
-          vendorHash = "sha256-hMVj6j95lOxhA/x5APNsFWNR7R5i5CEvQMQVf3tiwE0=";
+          vendorHash = "sha256-xEVeFtNVqxhNFxeyf8ToSw+6fHijLV2RwpayLEH2g6Q=";
           subPackages = [ "." ];
           env.CGO_ENABLED = "0";
           ldflags = [

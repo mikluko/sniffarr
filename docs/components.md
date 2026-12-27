@@ -212,7 +212,10 @@ torrents first, and a search matches the unmatched keys of its candidates
 within the same wait as its classification. Each title of the newest torrent's
 name, both in a `Русское / Original` name, is searched on TMDB as a movie or a
 series after the torrent's kind, in English and, when it has Cyrillic letters,
-in Russian too. A candidate fits when one of its titles equals one of the
+in Russian too. When none fits, an anime name with tags in its title, such as
+`[Group][1080p] Title - 09`, is searched again by its titles without them;
+where such a name holds a year outside its episode number, only a work of that
+year fits then. A candidate fits when one of its titles equals one of the
 name's, ignoring case and punctuation, and, when the key has a year, its year
 is the key's or one off. One fit is the match; among several, the one with a
 TMDB popularity of at least 20 and ten times every other's is; else the

@@ -366,3 +366,51 @@ func TestMetrics(t *testing.T) {
 		"sniffarr.tmdb.requests 429": 1,
 	}, got, "two searches and two details answered, one search throttled first")
 }
+
+// An anime name whose titles fit nothing is looked up by its titles without
+// their tags, under the key it was stored with.
+func TestMatchFallback(t *testing.T) {
+	garden := func(id int, aired string) result {
+		return result{ID: id, Name: "Moon Garden", OriginalName: "Moon Garden", FirstAirDate: aired}
+	}
+	for _, tt := range []struct {
+		name, torrent, key string
+		results            map[string][]result
+		want               int
+		searches           []string
+	}{
+		{
+			name: "a tag ahead of the title", torrent: "[G][1080p] Moon Garden - 09", key: "s:1080p moon garden",
+			results:  map[string][]result{"/3/search/tv|Moon Garden|en-US|": {garden(1, "2004-04-01")}},
+			want:     1,
+			searches: []string{"/3/search/tv|1080p] Moon Garden|en-US|", "/3/search/tv|Moon Garden|en-US|"},
+		},
+		{
+			name: "only a work of a year the name holds", torrent: "[G] Moon Garden (2019) [1080p] - 09", key: "s:moon garden 2019",
+			results:  map[string][]result{"/3/search/tv|Moon Garden|en-US|": {garden(1, "2004-04-01"), garden(2, "2019-04-01")}},
+			want:     2,
+			searches: []string{"/3/search/tv|Moon Garden (2019) [1080p|en-US|", "/3/search/tv|Moon Garden 2019|en-US|", "/3/search/tv|Moon Garden|en-US|"},
+		},
+		{
+			name: "titles that find their work", torrent: "[G] Moon Garden - 09", key: "s:moon garden",
+			results:  map[string][]result{"/3/search/tv|Moon Garden|en-US|": {garden(1, "2004-04-01")}},
+			want:     1,
+			searches: []string{"/3/search/tv|Moon Garden|en-US|"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newTMDB(t)
+			f.results = tt.results
+			s := setup(t, store.Torrent{Name: tt.torrent, Kind: "series", TitleKey: tt.key})
+			m := matcher(f, s)
+			keys, err := m.Unmatched(ctx, nil, 10)
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+			require.NoError(t, m.Match(ctx, keys[0], store.TriggerWorker))
+			require.NotNil(t, match(t, s, 1).Work, "matched")
+			require.Equal(t, tt.want, match(t, s, 1).Work.TMDBID)
+			require.Equal(t, tt.searches, f.searches)
+		})
+	}
+}

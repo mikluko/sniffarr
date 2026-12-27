@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -206,11 +207,14 @@ func (m *Matcher) details(ctx context.Context, series bool, id int) (store.Detai
 	return d, ids, nil
 }
 
-// work is a title key's title, year and kind.
+// work is a title key's title, year and kind. The fallback titles and years
+// are what names.Fallback gives for the key's release.
 type work struct {
-	series bool
-	year   int
-	titles []string
+	series        bool
+	year          int
+	titles        []string
+	fallback      []string
+	fallbackYears []int
 }
 
 func workOf(k store.TitleKey) work {
@@ -227,21 +231,41 @@ func workOf(k store.TitleKey) work {
 	if len(w.titles) == 0 {
 		w.titles = []string{title}
 	}
+	w.fallback, w.fallbackYears = names.Fallback(k.Name)
 	return w
+}
+
+// fits searches the titles of w and returns the candidates that fit it.
+func (m *Matcher) fits(ctx context.Context, w work) ([]fit, error) {
+	found, err := m.search(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	var out []fit
+	for _, c := range found {
+		if f, ok := w.fit(c); ok {
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }
 
 // find returns what looking the key up found, with a nil Hit when nothing
 // fits, and whether the Chooser answered.
 func (m *Matcher) find(ctx context.Context, k store.TitleKey) (store.Found, bool, error) {
 	w := workOf(k)
-	found, err := m.search(ctx, w)
+	fits, err := m.fits(ctx, w)
 	if err != nil {
 		return store.Found{}, false, err
 	}
-	var fits []fit
-	for _, c := range found {
-		if f, ok := w.fit(c); ok {
-			fits = append(fits, f)
+	if len(fits) == 0 && len(w.fallback) > 0 {
+		fallback := w
+		fallback.titles = w.fallback
+		if fits, err = m.fits(ctx, fallback); err != nil {
+			return store.Found{}, false, err
+		}
+		if len(w.fallbackYears) > 0 {
+			fits = slices.DeleteFunc(fits, func(f fit) bool { return !slices.Contains(w.fallbackYears, f.c.Year) })
 		}
 	}
 	var (
