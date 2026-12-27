@@ -38,6 +38,31 @@ jobs:
             helm template sniffarr charts/sniffarr -f "$f" > /dev/null
           done
 
+  # tools/lint pins golangci-lint in a module apart from tools, whose
+  # dependencies it would otherwise move.
+  lint:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: https://github.com/actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - uses: https://github.com/actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # GitHub release downloads, the default, fail from the runners with 5xx.
+          go-download-base-url: https://go.dev/dl
+          # A cache of its own: the test job's holds no golangci-lint build.
+          cache-dependency-path: tools/lint/go.sum
+      - run: go build -modfile=tools/lint/go.mod -o "$RUNNER_TEMP/golangci-lint" github.com/golangci/golangci-lint/v2/cmd/golangci-lint
+      # For both platforms, so that neither skips the other's files.
+      - run: |
+          for os in linux darwin; do
+            GOOS=$os "$RUNNER_TEMP/golangci-lint" run ./...
+          done
+
   # Building what a release publishes catches a vendorHash that go.mod has
   # outgrown.
   build:

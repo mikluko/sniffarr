@@ -1,0 +1,109 @@
+version: "2"
+
+# The linters and the complexity bound are 0fleet's. Each exclusion is a finding
+# that stood when the check came in: it goes with its finding, and none is added.
+linters:
+  default: standard
+  enable:
+    - gocognit
+  settings:
+    gocognit:
+      min-complexity: 20
+  exclusions:
+    warn-unused: true
+    rules:
+      # One function each, over the complexity bound.
+      - {linters: [gocognit], path: '^config\.go$', text: 'func `load` is'}
+      - {linters: [gocognit], path: '^config\.go$', text: 'func `loadAPI` is'}
+      - {linters: [gocognit], path: '^hack/ports/dht\.go$', text: 'func `contacts` is'}
+      - {linters: [gocognit], path: '^internal/arr/history_test\.go$', text: 'func `newArr` is'}
+      - {linters: [gocognit], path: '^internal/classify/client_test\.go$', text: 'func `newFake` is'}
+      - {linters: [gocognit], path: '^internal/classify/worker\.go$', text: 'func `\(\*Worker\)\.Run` is'}
+      - {linters: [gocognit], path: '^internal/container/matroska\.go$', text: 'func `\(segment\)\.tracks` is'}
+      - {linters: [gocognit], path: '^internal/container/matroska\.go$', text: 'func `parseTrackEntry` is'}
+      - {linters: [gocognit], path: '^internal/ingest/fetch\.go$', text: 'func `\(\*Service\)\.Fetch` is'}
+      - {linters: [gocognit], path: '^internal/rules/banned_test\.go$', text: 'func `instances` is'}
+      - {linters: [gocognit], path: '^internal/search/browse\.go$', text: 'func `\(\*Browser\)\.Torrents` is'}
+      - {linters: [gocognit], path: '^internal/search/lazy\.go$', text: 'func `\(\*Lazy\)\.examine` is'}
+      - {linters: [gocognit], path: '^internal/search/works\.go$', text: 'func `\(\*Browser\)\.SearchTitles` is'}
+      - {linters: [gocognit], path: '^internal/server/server_test\.go$', text: 'func `value` is'}
+      - {linters: [gocognit], path: '^internal/sniff/completion_test\.go$', text: 'func `BenchmarkProbeCompletion` is'}
+      - {linters: [gocognit], path: '^internal/sniff/seed\.go$', text: 'func `\(\*Seeder\)\.Restore` is'}
+      - {linters: [gocognit], path: '^internal/sniff/sniff_test\.go$', text: 'func `\(\*fakeIngest\)\.Fetch` is'}
+      - {linters: [gocognit], path: '^internal/sources/poller\.go$', text: 'func `\(\*Poller\)\.Round` is'}
+      - {linters: [gocognit], path: '^internal/store/arr_events\.go$', text: 'func `\(\*Store\)\.RecordArr` is'}
+      - {linters: [gocognit], path: '^internal/store/banned\.go$', text: 'func `findBanned` is'}
+      - {linters: [gocognit], path: '^internal/store/journal\.go$', text: 'func `Detail` is'}
+      - {linters: [gocognit], path: '^internal/store/probe\.go$', text: 'func `\(\*Store\)\.ProbeDone` is'}
+      - {linters: [gocognit], path: '^internal/store/store\.go$', text: 'func `\(\*Store\)\.sweep` is'}
+      - {linters: [gocognit], path: '^internal/store/task_dead_test\.go$', text: 'func `BenchmarkDeadExpiry` is'}
+      - {linters: [gocognit], path: '^internal/store/tmdb_works\.go$', text: 'func `\(\*Store\)\.RecordMatch` is'}
+      - {linters: [gocognit], path: '^internal/store/tmdb_works\.go$', text: 'func `\(\*Store\)\.RecordDetails` is'}
+      - {linters: [gocognit], path: '^internal/store/torrent_releases\.go$', text: 'func `\(\*Store\)\.Known` is'}
+      - {linters: [gocognit], path: '^internal/store/torrent_releases\.go$', text: 'func `\(\*Store\)\.Insert` is'}
+      - {linters: [gocognit], path: '^internal/store/torrent_releases\.go$', text: 'func `\(\*Store\)\.Search` is'}
+      - {linters: [gocognit], path: '^internal/store/torrent_releases\.go$', text: 'func `\(\*Store\)\.Classify` is'}
+      - {linters: [gocognit], path: '^internal/store/torrent_releases\.go$', text: 'func `\(\*Store\)\.Page` is'}
+      - {linters: [gocognit], path: '^internal/ui/chart\.go$', text: 'func `NewBarChart` is'}
+      - {linters: [gocognit], path: '^internal/ui/sample\.go$', text: 'func `SampleTorrents` is'}
+      - {linters: [gocognit], path: '^internal/ui/sample\.go$', text: 'func `SampleTopFiltered` is'}
+      - {linters: [gocognit], path: '^internal/web/web\.go$', text: 'func `\(\*server\)\.torrent` is'}
+      # Unchecked errors, by the call, in the one file.
+      - {linters: [errcheck], path: '^banned\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^hack/internal/cluster/cluster\.go$', text: '^Error return value is not checked$', source: '^\s*<-f\.exited$'}
+      - {linters: [errcheck], path: '^hack/rpc/main\.go$', text: '(of `fmt\.Fprintf` is|of `fmt\.Fprintln` is)'}
+      - {linters: [errcheck], path: '^internal/app/api/backfill_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/app/api/backlog_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/app/api/wal_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/app/pprof_test\.go$', text: 'of `resp\.Body\.Close` is'}
+      - {linters: [errcheck], path: '^internal/arr/arr_test\.go$', text: '(of `db\.Close` is|of `res\.Body\.Close` is)'}
+      - {linters: [errcheck], path: '^internal/arr/history\.go$', text: 'of `res\.Body\.Close` is'}
+      - {linters: [errcheck], path: '^internal/classify/classifier_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/ingest/intake_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/ingest/probe_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/memconn/memconn\.go$', text: 'of `client\.Close` is'}
+      - {linters: [errcheck], path: '^internal/search/browse_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/search/lazy_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/search/works_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/server/server_test\.go$', text: '^Error return value is not checked$', source: '^\s*case <-f\.done:$'}
+      - {linters: [errcheck], path: '^internal/server/server_test\.go$', text: '(of `c\.Close` is|of `db\.Close` is|of `res\.Body\.Close` is)'}
+      - {linters: [errcheck], path: '^internal/sniff/holepunch_test\.go$', text: 'of `conn\.Close` is'}
+      - {linters: [errcheck], path: '^internal/sniff/network_probe\.go$', text: 'of `r\.Close` is'}
+      - {linters: [errcheck], path: '^internal/sniff/network_test\.go$', text: '(of `conn\.Close` is|of `l\.Close` is)'}
+      - {linters: [errcheck], path: '^internal/sources/recorder_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/backfill_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/backlog_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/banned\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/journal\.go$', text: 'of `rows\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/probe\.go$', text: 'of `rows\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/stat_top\.go$', text: '(of `conn\.Close` is|of `rows\.Close` is)'}
+      - {linters: [errcheck], path: '^internal/store/stat_top_test\.go$', text: 'of `conn\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/state_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/store\.go$', text: 'of `rows\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/store_test\.go$', text: '(of `db\.Close` is|of `fresh\.Close` is|of `rows\.Close` is)'}
+      - {linters: [errcheck], path: '^internal/store/task_dead_test\.go$', text: '(of `db\.Close` is|of `rows\.Close` is|of `st\.Close` is)'}
+      - {linters: [errcheck], path: '^internal/store/task_peers\.go$', text: 'of `rows\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/task_peers_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/tasks_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/tmdb_works\.go$', text: 'of `rows\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/tmdb_works_test\.go$', text: '(of `db\.Close` is|of `fresh\.Close` is)'}
+      - {linters: [errcheck], path: '^internal/store/torrent_files\.go$', text: 'of `rows\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/torrent_files_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/store/torrent_releases\.go$', text: 'of `rows\.Close` is'}
+      - {linters: [errcheck], path: '^internal/stun/stun\.go$', text: '(of `client\.Close` is|of `conn\.Close` is)'}
+      - {linters: [errcheck], path: '^internal/stun/stun_test\.go$', text: 'of `pc\.Close` is'}
+      - {linters: [errcheck], path: '^internal/tmdb/client\.go$', text: 'of `res\.Body\.Close` is'}
+      - {linters: [errcheck], path: '^internal/tmdb/match_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^internal/torznab/torznab_test\.go$', text: '(of `db\.Close` is|of `res\.Body\.Close` is)'}
+      - {linters: [errcheck], path: '^internal/userinfo/userinfo\.go$', text: 'of `res\.Body\.Close` is'}
+      - {linters: [errcheck], path: '^internal/web/web_test\.go$', text: 'of `db\.Close` is'}
+      - {linters: [errcheck], path: '^main_test\.go$', text: 'of `res\.Body\.Close` is'}
+      # Single staticcheck findings.
+      - {linters: [staticcheck], path: '^internal/sniff/network\.go$', text: '^QF1008: could remove embedded field "Server" from selector'}
+      - {linters: [staticcheck], path: '^internal/sniff/network_probe_test\.go$', text: '^SA1019: \(\*github\.com/anacrolix/torrent\.Torrent\)\.VerifyData is deprecated: Use Torrent\.VerifyDataContext\.'}
+      - {linters: [staticcheck], path: '^internal/tmdb/client\.go$', text: '^QF1001: could apply De Morgan''s law'}
+      - {linters: [staticcheck], path: '^internal/tmdb/match_test\.go$', text: '^SA1019: \(go\.opentelemetry\.io/otel/attribute\.Value\)\.Emit is deprecated: Use \[Value\.String\] instead\.'}
+      - {linters: [staticcheck], path: '^internal/ui/sample\.go$', text: '^QF1001: could apply De Morgan''s law'}
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

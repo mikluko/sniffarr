@@ -1,6 +1,7 @@
 .*
 !.gitignore
 !.forgejo
+!.golangci.yaml
 !.github
 !/.changelog/
 !/.beads/
