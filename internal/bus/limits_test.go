@@ -154,6 +154,10 @@ func TestFetchOrdersPerSubjectLimitDropsDeliveredSample(t *testing.T) {
 	require.NoError(t, delivered.DoubleAck(ctx), "the API's late acknowledgement of an evicted sample is harmless")
 }
 
+// TestFetchOrdersPerSubjectLimitShrinksOversizedStreamAtStart lets a publish
+// stalled on the async pending cap wait out the test's own 30 s budget for an
+// acknowledgement, so the test does not depend on how fast the server
+// acknowledges.
 func TestFetchOrdersPerSubjectLimitShrinksOversizedStreamAtStart(t *testing.T) {
 	dir := t.TempDir()
 	b := startLimitTestServer(t, dir, false)
@@ -173,7 +177,7 @@ func TestFetchOrdersPerSubjectLimitShrinksOversizedStreamAtStart(t *testing.T) {
 		jetstream.WithPublishAsyncErrHandler(func(jetstream.JetStream, *nats.Msg, error) { failed.Add(1) }))
 	require.NoError(t, err)
 	for range FetchOrdersPerSubjectLimit + 2 {
-		_, err := js.PublishAsync(SubjectFetchP3, make([]byte, 20))
+		_, err := js.PublishAsync(SubjectFetchP3, make([]byte, 20), jetstream.WithStallWait(30*time.Second))
 		require.NoError(t, err)
 	}
 	select {
