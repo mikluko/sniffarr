@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-27
+
+### Changed
+
+- A release named like `[Group] Title - 09` or `Cap.104` gets its episode number.
+- A release marked `EP13`, `Sezon 2` or `1x6` is taken for a series.
+- A release stored before this version keeps its season, episode and title key.
+
+### Fixed
+
+- A resolution or source tag ahead of an anime title, as in `[Group][1080p] Title - 09` or `[Group][BD] Title - 09`, no longer stops the title from being found on TMDB.
+- A site or a `【…】` tag ahead of a title, as in `www.site.org - Title`, is left out of the title.
+- A `/` inside brackets no longer splits a release name into titles.
+
 ## [0.49.0] - 2026-12-27
 
 ### Added
@@ -1124,7 +1138,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.49.0...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.0...HEAD
+[0.50.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.49.0...v0.50.0
 [0.49.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.48.1...v0.49.0
 [0.48.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.48.0...v0.48.1
 [0.48.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.3...v0.48.0
