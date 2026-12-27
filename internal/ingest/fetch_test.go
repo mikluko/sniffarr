@@ -15,6 +15,7 @@ import (
 	"sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1/sniffarrv1connect"
 	"sarak.sh/mikluko/sniffarr/internal/audio"
 	"sarak.sh/mikluko/sniffarr/internal/bus"
+	"sarak.sh/mikluko/sniffarr/internal/bus/bustest"
 	"sarak.sh/mikluko/sniffarr/internal/orders"
 	"sarak.sh/mikluko/sniffarr/internal/store"
 )
@@ -27,6 +28,7 @@ func infohash(b byte) []byte {
 // take takes up to n orders for owner, and returns them.
 func (f *intakeFixture) take(t *testing.T, owner int64, n int) []*orders.Order {
 	t.Helper()
+	bustest.Settle(t, f.js, bus.StreamFetchOrders)
 	got, err := f.s.Fetches.Take(owner, n, store.PrioritySample)
 	require.NoError(t, err)
 	require.NoError(t, f.s.journalLeases(t.Context(), got))
@@ -66,8 +68,11 @@ func TestResultAfterRelease(t *testing.T) {
 	f.s.Fetches.Release(1)
 	require.NoError(t, f.s.result(t.Context(), 2, torrentResult(1, "Heat.1995.1080p.BluRay")), "a result carried over to the next stream")
 	require.Equal(t, store.Announce, f.discovery(t, 1), "stored with its order's discovery")
-	got := f.take(t, 2, 1)
-	require.Len(t, got, 1, "the order handed back is still on the stream")
+	var got []*orders.Order
+	require.Eventually(t, func() bool {
+		got = f.take(t, 2, 1)
+		return len(got) == 1
+	}, 10*time.Second, 10*time.Millisecond, "the order handed back is still on the stream")
 	require.NoError(t, f.s.result(t.Context(), 2, torrentResult(1, "Heat.1995.1080p.BluRay")))
 	require.Equal(t, []string{"leased/fetch", "fetched/stored", "fetched/duplicate"}, journal(t, f.st, store.Hash{1}),
 		"its second fetch comes to a duplicate")
@@ -226,6 +231,7 @@ func TestFetchLookups(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.s.Enqueue(t.Context(), []store.Sighting{{Hash: store.Hash{2}, Discovery: store.Arr}})
 	require.NoError(t, err)
+	bustest.Settle(t, f.js, bus.StreamFetchOrders)
 
 	stream := f.serve(t)
 	require.NoError(t, stream.Send(&sniffarrv1.FetchRequest{Kind: &sniffarrv1.FetchRequest_Credit{Credit: &sniffarrv1.Credit{N: 3}}}))

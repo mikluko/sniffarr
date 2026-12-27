@@ -85,6 +85,7 @@ func (f *probeFixture) insert(t *testing.T, b byte, name string, peers int64) st
 
 func (f *probeFixture) task(t *testing.T) *sniffarrv1.ProbeTask {
 	t.Helper()
+	bustest.Settle(t, f.js, bus.StreamProbeOrders)
 	res, err := f.s.ProbeTask(context.Background(), connect.NewRequest(&sniffarrv1.ProbeTaskRequest{}))
 	require.NoError(t, err)
 	return res.Msg.GetTask()

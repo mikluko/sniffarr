@@ -54,6 +54,7 @@ func TestMoveBacklog(t *testing.T) {
 	require.Empty(t, left, "the backlog is moved and dropped")
 	require.NoError(t, moveBacklog(ctx, s, log, fetches), "a second start finds none")
 
+	bustest.Settle(t, js, bus.StreamFetchOrders)
 	got, err := fetches.Take(1, 10, store.PrioritySample)
 	require.NoError(t, err)
 	require.Len(t, got, 3)

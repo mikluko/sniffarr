@@ -16,6 +16,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -151,24 +152,19 @@ func (w *drainingWriter) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
 
 func (w *drainingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// drained waits until neither sightings consumer has a message pending or
-// unacknowledged.
+// drained waits until the intake has acknowledged every sighting on js, and
+// the orders it queued are there to take.
 func drained(t *testing.T, js jetstream.JetStream) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for {
-		idle := true
-		for _, name := range []string{bus.ConsumerAnnounce, bus.ConsumerSample} {
-			c, err := js.Consumer(ctx, bus.StreamSightings, name)
-			if err != nil {
-				t.Errorf("consumer %s: %v", name, err)
-				return
-			}
-			info := c.CachedInfo()
-			idle = idle && info.NumPending == 0 && info.NumAckPending == 0
-		}
-		if idle {
+		stream, err := js.Stream(ctx, bus.StreamSightings)
+		if err != nil {
+			t.Errorf("stream %s: %v", bus.StreamSightings, err)
 			return
+		}
+		if stream.CachedInfo().State.Msgs == 0 {
+			break
 		}
 		select {
 		case <-ctx.Done():
@@ -177,6 +173,7 @@ func drained(t *testing.T, js jetstream.JetStream) {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
+	bustest.Settle(t, js, bus.StreamFetchOrders)
 }
 
 func hash(b byte) []byte {
@@ -939,20 +936,25 @@ func TestTorznabProbes(t *testing.T) {
 		require.Equal(t, http.StatusOK, res.StatusCode)
 
 		browse := sniffarrv1connect.NewBrowseServiceClient(hc, srv.URL)
-		st, err := browse.Stats(context.Background(), connect.NewRequest(&sniffarrv1.StatsRequest{}))
-		require.NoError(t, err)
-		var queued int64
-		for _, l := range st.Msg.GetQueueProbes().GetLevels() {
-			queued += l.GetTasks()
-		}
 		settings, err := browse.Settings(context.Background(), connect.NewRequest(&sniffarrv1.SettingsRequest{}))
 		require.NoError(t, err)
 		require.Equal(t, probes, settings.Msg.GetProbes())
+		var want int64
 		if probes {
-			require.EqualValues(t, 1, queued, "the search's release is queued for a probe")
-		} else {
-			require.Zero(t, queued, "probes are off: the search queues none")
+			want = 1
 		}
+		// A consumer's counts trail the publishing.
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			st, err := browse.Stats(context.Background(), connect.NewRequest(&sniffarrv1.StatsRequest{}))
+			if !assert.NoError(c, err) {
+				return
+			}
+			var queued int64
+			for _, l := range st.Msg.GetQueueProbes().GetLevels() {
+				queued += l.GetTasks()
+			}
+			assert.Equal(c, want, queued, "the search's release is queued for a probe, and none with probes off")
+		}, 10*time.Second, 10*time.Millisecond)
 	}
 }
 

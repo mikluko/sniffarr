@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"sarak.sh/mikluko/sniffarr/internal/bus"
+	"sarak.sh/mikluko/sniffarr/internal/bus/bustest"
 )
 
 func openTest(t *testing.T, dir string) *node {
@@ -79,6 +80,7 @@ func TestDrainLeavesUntakenPriorities(t *testing.T) {
 func TestWatchFailsOnLostAck(t *testing.T) {
 	n := openTest(t, t.TempDir())
 	require.NoError(t, fill(t.Context(), n, 10, 64, []int{1, 0, 0, 0}))
+	bustest.Settle(t, n.b.JetStream, bus.StreamFetchOrders)
 	s := drainSpec{prios: 1, stall: 500 * time.Millisecond}
 	con, err := n.b.JetStream.Consumer(t.Context(), bus.StreamFetchOrders, bus.OrderConsumers[0])
 	require.NoError(t, err)

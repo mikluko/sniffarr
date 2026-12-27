@@ -2,6 +2,7 @@
 package bustest
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -33,4 +34,54 @@ func Conn(t testing.TB) *nats.Conn {
 	require.NoError(t, err)
 	require.NoError(t, bus.Ensure(t.Context(), js))
 	return nc
+}
+
+// Settle waits until each consumer of the stream counts every message the
+// stream holds on its subject. nats-server counts a message only after it has
+// acknowledged the publish, and answers a pull without wait from that count,
+// so a pull or a consumer's info right after a publish may miss it.
+func Settle(t testing.TB, js jetstream.JetStream, stream string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for {
+		counted, err := counted(ctx, js, stream)
+		if err != nil {
+			t.Errorf("settle %s: %v", stream, err)
+			return
+		}
+		if counted {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Errorf("settle %s: a consumer does not count its messages", stream)
+			return
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+// counted reports whether every consumer of the stream counts, pending or
+// unacknowledged, at least the messages on its subject.
+func counted(ctx context.Context, js jetstream.JetStream, stream string) (bool, error) {
+	s, err := js.Stream(ctx, stream)
+	if err != nil {
+		return false, err
+	}
+	info, err := s.Info(ctx, jetstream.WithSubjectFilter(">"))
+	if err != nil {
+		return false, err
+	}
+	for _, cfg := range bus.Consumers()[stream] {
+		c, err := js.Consumer(ctx, stream, cfg.Durable)
+		if err != nil {
+			return false, err
+		}
+		n := c.CachedInfo()
+		if n.NumPending+uint64(n.NumAckPending) < info.State.Subjects[cfg.FilterSubject] {
+			return false, nil
+		}
+	}
+	return true, nil
 }

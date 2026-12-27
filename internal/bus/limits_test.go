@@ -135,14 +135,17 @@ func TestFetchOrdersPerSubjectLimitDropsDeliveredSample(t *testing.T) {
 
 	c, err := b.js.Consumer(t.Context(), StreamFetchOrders, OrderConsumers[3])
 	require.NoError(t, err)
-	batch, err := c.FetchNoWait(1)
-	require.NoError(t, err)
 	var delivered jetstream.Msg
-	for m := range batch.Messages() {
-		delivered = m
-	}
-	require.NoError(t, batch.Error())
-	require.NotNil(t, delivered, "the oldest sample is delivered but not acknowledged")
+	// A pull without wait may come before the orders.
+	require.Eventually(t, func() bool {
+		batch, err := c.FetchNoWait(1)
+		require.NoError(t, err)
+		for m := range batch.Messages() {
+			delivered = m
+		}
+		require.NoError(t, batch.Error())
+		return delivered != nil
+	}, 10*time.Second, 10*time.Millisecond, "the oldest sample is delivered but not acknowledged")
 
 	publishOrder(t, b.js, FetchLanes[4], 3)
 	requireHashes(t, fetchOrderMessages(t, b.js)[SubjectFetchP3], 2, 3)

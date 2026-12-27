@@ -65,6 +65,7 @@ func (f *intakeFixture) sight(t *testing.T, discovery string, bs ...byte) {
 		_, err := f.js.PublishMsg(t.Context(), m)
 		require.NoError(t, err)
 	}
+	bustest.Settle(t, f.js, bus.StreamSightings)
 }
 
 // order publishes a fetch order of each hash at the priority.
@@ -94,6 +95,7 @@ func (f *intakeFixture) run(t *testing.T) {
 	}, 10*time.Second, 10*time.Millisecond, "every sighting is acknowledged or terminated")
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
+	bustest.Settle(t, f.js, bus.StreamFetchOrders)
 }
 
 // queuedOrder is an order on the fetch orders' stream.

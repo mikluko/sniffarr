@@ -61,6 +61,21 @@ func publish(t *testing.T, q *Queue, kind string, p int, bs ...byte) {
 	n, err := q.Publish(t.Context(), laneOf(t, q, kind, p), items)
 	require.NoError(t, err)
 	require.Equal(t, len(bs), n)
+	bustest.Settle(t, q.js, q.cfg.Stream)
+}
+
+// takeBack takes an order handed back, which is redelivered only once the
+// server has handled its nak.
+func takeBack(t *testing.T, q *Queue, owner int64) []*Order {
+	t.Helper()
+	var got []*Order
+	require.Eventually(t, func() bool {
+		var err error
+		got, err = q.Take(owner, 5, store.PrioritySample)
+		require.NoError(t, err)
+		return len(got) > 0
+	}, 10*time.Second, 10*time.Millisecond)
+	return got
 }
 
 func hashes(os []*Order) []byte {
@@ -146,8 +161,7 @@ func TestReleaseNaks(t *testing.T) {
 	default:
 		t.Fatal("a release wakes the waiters")
 	}
-	again, err := q.Take(3, 5, store.PrioritySample)
-	require.NoError(t, err)
+	again := takeBack(t, q, 3)
 	require.Equal(t, []byte{1}, hashes(again), "the released order goes out again; 2 is still held")
 	require.Equal(t, 2, again[0].Leases)
 
@@ -171,9 +185,7 @@ func TestLeaseExpires(t *testing.T) {
 	c.add(time.Second)
 	q.beat(t.Context())
 	require.Zero(t, q.Held(store.TaskFetch), "held for the lease, it goes back")
-	got, err := q.Take(2, 1, store.PrioritySample)
-	require.NoError(t, err)
-	require.Equal(t, []byte{1}, hashes(got))
+	require.Equal(t, []byte{1}, hashes(takeBack(t, q, 2)))
 	require.Nil(t, q.DoneBy(store.TaskFetch, store.Hash{1}, 1), "the first holder's failure finds nothing")
 }
 

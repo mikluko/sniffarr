@@ -248,6 +248,7 @@ func handlerTasks(t *testing.T, langs string, cfg Config) (*Handler, *store.Prob
 			require.NoError(t, err)
 		}
 	}
+	bustest.Settle(t, js, bus.StreamFetchOrders)
 	for i := range 10 {
 		fetches.Finished(store.TaskFetch, now.Add(-time.Duration(i+1)*time.Minute))
 	}

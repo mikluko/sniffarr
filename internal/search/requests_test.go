@@ -33,13 +33,15 @@ func TestBrowserRefreshPeers(t *testing.T) {
 	b := ranked(t)
 	_, err := b.RefreshPeers(ctx, connect.NewRequest(&sniffarrv1.RefreshPeersRequest{Releases: byHash(7)}))
 	require.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err), "nothing to order lookups on")
-	b.Fetches = fetches(t)
+	var js jetstream.JetStream
+	b.Fetches, js = fetches(t)
 	res, err := b.RefreshPeers(ctx, connect.NewRequest(&sniffarrv1.RefreshPeersRequest{Releases: byHash(7)}))
 	require.NoError(t, err)
 	require.Equal(t, int32(1), res.Msg.GetReleases())
 	res, err = b.RefreshPeers(ctx, connect.NewRequest(&sniffarrv1.RefreshPeersRequest{Releases: byWork("m693134")}))
 	require.NoError(t, err)
 	require.Equal(t, int32(3), res.Msg.GetReleases(), "every release of the work")
+	bustest.Settle(t, js, bus.StreamFetchOrders)
 	got, err := b.Fetches.Take(1, 10, store.PrioritySample)
 	require.NoError(t, err)
 	var ordered []store.Hash
@@ -69,11 +71,14 @@ func TestBrowserRefreshPeers(t *testing.T) {
 func TestBrowserRequestProbe(t *testing.T) {
 	ctx := context.Background()
 	b := ranked(t)
-	b.Probes, b.ProbeOrders = true, probeOrders(t)
+	b.Probes = true
+	var js jetstream.JetStream
+	b.ProbeOrders, js = probeOrders(t)
 	require.NoError(t, b.Store.ProbeDone(ctx, hash(1), store.Probe{Outcome: store.ProbeUnknown}, now))
 	res, err := b.RequestProbe(ctx, connect.NewRequest(&sniffarrv1.RequestProbeRequest{Releases: byWork("m693134")}))
 	require.NoError(t, err)
 	require.Equal(t, int32(3), res.Msg.GetReleases())
+	bustest.Settle(t, js, bus.StreamProbeOrders)
 	got, err := b.ProbeOrders.Take(1, 10, store.PrioritySample)
 	require.NoError(t, err)
 	var ordered []store.Hash
@@ -109,7 +114,8 @@ func TestBrowserStatsQueue(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, res.Msg.GetQueueProbes(), "no queue without ProbeOrders")
 
-	b.Probes, b.ProbeOrders = true, probeOrders(t)
+	b.Probes = true
+	b.ProbeOrders, _ = probeOrders(t)
 	_, err = b.RequestProbe(ctx, connect.NewRequest(&sniffarrv1.RequestProbeRequest{Releases: byHash(1)}))
 	require.NoError(t, err)
 	res = statsOnceQueued(t, b, 1)
@@ -120,7 +126,8 @@ func TestBrowserStatsQueue(t *testing.T) {
 	require.Nil(t, q[0].GetEta(), "no pace yet")
 	require.Nil(t, res.Msg.GetQueueFetches(), "no fetch queue without Fetches")
 
-	b.Fetches = fetches(t)
+	var js jetstream.JetStream
+	b.Fetches, js = fetches(t)
 	for _, o := range []struct {
 		kind     string
 		priority int
@@ -133,6 +140,7 @@ func TestBrowserStatsQueue(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
+	bustest.Settle(t, js, bus.StreamFetchOrders)
 	_, err = b.Fetches.Take(1, 1, store.PrioritySample)
 	require.NoError(t, err)
 	res = statsOnceQueued(t, b, 5)
@@ -179,24 +187,26 @@ func statsOnceQueued(t *testing.T, b *Browser, n int64) *connect.Response[sniffa
 	return res
 }
 
-// probeOrders returns the hand-out of the probe orders on a bus of its own.
-func probeOrders(t *testing.T) *orders.Queue {
+// probeOrders returns the hand-out of the probe orders on a bus of its own,
+// and the bus's JetStream.
+func probeOrders(t *testing.T) (*orders.Queue, jetstream.JetStream) {
 	t.Helper()
 	js, err := jetstream.New(bustest.Conn(t))
 	require.NoError(t, err)
 	q := orders.New(orders.Config{Stream: bus.StreamProbeOrders, Lanes: bus.ProbeLanes})
 	require.NoError(t, q.Start(t.Context(), js))
-	return q
+	return q, js
 }
 
-// fetches returns the hand-out of the fetch orders on a bus of its own.
-func fetches(t *testing.T) *orders.Queue {
+// fetches returns the hand-out of the fetch orders on a bus of its own, and
+// the bus's JetStream.
+func fetches(t *testing.T) (*orders.Queue, jetstream.JetStream) {
 	t.Helper()
 	js, err := jetstream.New(bustest.Conn(t))
 	require.NoError(t, err)
 	q := orders.New(orders.Config{Stream: bus.StreamFetchOrders, Lanes: bus.FetchLanes})
 	require.NoError(t, q.Start(t.Context(), js))
-	return q
+	return q, js
 }
 
 // fakeMatcher matches a key to the TMDB ID in ids, or to nothing, recording
