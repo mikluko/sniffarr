@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.1] - 2026-12-27
+
+### Fixed
+
+- A probe of a torrent whose seed is refused as `banned` or `toolong` neither opens the torrent nor deletes the seed's data.
+- A refused seed is deleted once past `-seed-max-age` or `-seed-max-size`, without waiting for a restart.
+- Beyond `-seed-max-size` refused seeds are deleted before any accepted one, and one whose files are gone counts nothing.
+- `sniffarr.seed.stored` counts the refused seeds kept on disk.
+
+### Security
+
+- A probe result naming a file path that is banned, or too long to be judged, rejects the release; only the piece data the probe downloaded is journaled.
+- `-remove-banned` clears the deleted names from the database file, and deletes nothing without the free room that takes or while a reader holds the `-wal`.
+- `-count-banned` and `-remove-banned` include a release whose stored probe file path is banned.
+- `-count-banned` and `-remove-banned` include the recorded TMDB searches and the journal entries with a banned search query, and the TMDB matches of a banned title that no release has.
+
 ## [0.50.0] - 2026-12-27
 
 ### Changed
@@ -1138,7 +1154,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.0...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.1...HEAD
+[0.50.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.0...v0.50.1
 [0.50.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.49.0...v0.50.0
 [0.49.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.48.1...v0.49.0
 [0.48.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.48.0...v0.48.1
