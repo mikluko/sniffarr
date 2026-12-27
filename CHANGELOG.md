@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.1] - 2026-12-27
+
+### Fixed
+
+- Stopping the API while clients are connected closes its database and NATS store and exits with status 0, after 5 seconds rather than 15.
+
 ## [0.48.0] - 2026-12-26
 
 ### Changed
@@ -1102,7 +1108,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.48.0...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.48.1...HEAD
+[0.48.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.48.0...v0.48.1
 [0.48.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.3...v0.48.0
 [0.47.3]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.2...v0.47.3
 [0.47.2]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.47.1...v0.47.2
