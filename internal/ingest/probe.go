@@ -12,6 +12,7 @@ import (
 	sniffarrv1 "sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1"
 	"sarak.sh/mikluko/sniffarr/internal/container"
 	"sarak.sh/mikluko/sniffarr/internal/orders"
+	"sarak.sh/mikluko/sniffarr/internal/rules"
 	"sarak.sh/mikluko/sniffarr/internal/store"
 )
 
@@ -173,6 +174,13 @@ func (s *Service) ProbeResult(ctx context.Context, req *connect.Request[sniffarr
 	switch o := m.GetOutcome().(type) {
 	case *sniffarrv1.ProbeResultRequest_File:
 		r.probe, r.name = probedFile(o.File, m.GetDownloaded())
+		// The store rejects such a path: its tracks are counted as none.
+		switch rules.Judge("", []rules.File{{Path: r.probe.Path}}).Reason() {
+		case rules.Banned:
+			r.name = "refused"
+		case rules.TooLong:
+			r.name = "unknown"
+		}
 	case *sniffarrv1.ProbeResultRequest_Failure:
 		switch o.Failure {
 		case sniffarrv1.ProbeFailure_PROBE_FAILURE_UNKNOWN:

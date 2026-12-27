@@ -68,17 +68,19 @@ func (s *Store) rejectTitled(ctx context.Context, h Hash, reason rules.Reason, a
 }
 
 // storedNames selects, given an infohash, the names the store holds for it:
-// the release's, its stored files' paths and the titles sources, Radarr and
-// Sonarr gave it.
+// the release's, its stored files' paths, the path its probe read when not
+// among those, and the titles sources, Radarr and Sonarr gave it.
 const storedNames = `SELECT name FROM torrent_releases WHERE infohash = ?1
 	UNION ALL SELECT f.path FROM torrent_releases t JOIN torrent_files f ON f.torrent_id = t.id WHERE t.infohash = ?1
+	UNION ALL SELECT p.path FROM torrent_releases t JOIN probe_releases p ON p.torrent_id = t.id WHERE t.infohash = ?1
+		AND p.path IS NOT NULL AND NOT EXISTS (SELECT 1 FROM torrent_files f WHERE f.torrent_id = t.id AND f.path = p.path)
 	UNION ALL SELECT title FROM torznab_listings WHERE infohash = ?1
 	UNION ALL SELECT title FROM arr_events WHERE infohash = ?1 AND title IS NOT NULL`
 
-// Admit returns the hashes of which rules.Judge accepts the names the store
-// holds, in their order, whatever kind or source a release was given. It
-// refuses the banned ones as Refuse does, and rejects those rules.TooLong, which
-// stay stored.
+// Admit returns the hashes that are not rejected and of which rules.Judge
+// accepts the names the store holds, in their order, whatever kind or source a
+// release was given. It refuses the banned ones as Refuse does, and rejects
+// those rules.TooLong, which stay stored.
 func (s *Store) Admit(ctx context.Context, hashes []Hash, at time.Time) ([]Hash, error) {
 	var out []Hash
 	err := s.tx(ctx, func(tx *sql.Tx) error {
@@ -92,6 +94,13 @@ func (s *Store) Admit(ctx context.Context, hashes []Hash, at time.Time) ([]Hash,
 func admit(ctx context.Context, tx *sql.Tx, hashes []Hash, at time.Time) ([]Hash, error) {
 	out := make([]Hash, 0, len(hashes))
 	for _, h := range hashes {
+		var rejected bool
+		if err := tx.QueryRowContext(ctx, "SELECT "+isRejected("?1"), h[:]).Scan(&rejected); err != nil {
+			return nil, err
+		}
+		if rejected {
+			continue
+		}
 		var names []rules.File
 		err := eachOn(ctx, tx, func(rows *sql.Rows) error {
 			var f rules.File

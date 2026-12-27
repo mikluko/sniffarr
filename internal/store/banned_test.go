@@ -140,14 +140,7 @@ func TestNoWriteTakesABannedName(t *testing.T) {
 				require.JSONEq(t, tt.journaled, entries[0].Detail)
 			}
 
-			var kept []byte
-			files, err := os.ReadDir(dir)
-			require.NoError(t, err)
-			for _, f := range files {
-				b, err := os.ReadFile(filepath.Join(dir, f.Name()))
-				require.NoError(t, err)
-				kept = append(kept, b...)
-			}
+			kept := databaseBytes(t, dir)
 			require.True(t, bytes.Contains(kept, []byte("Heat.1995")))
 			require.False(t, bytes.Contains(kept, []byte(name)), "the name is in the database")
 		})
@@ -247,7 +240,7 @@ func TestCountAndRemoveBanned(t *testing.T) {
 	removed, err := s.RemoveBanned(ctx, t0, func(c BannedCounts) {
 		planned = c
 		require.Equal(t, c, counts(), "nothing is deleted yet")
-	})
+	}, nil)
 	require.NoError(t, err)
 	require.Equal(t, planned, removed)
 	require.Equal(t, journaled, removed.Journal)
@@ -284,7 +277,7 @@ func TestBannedRefused(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, c.Torrents, "stored ones, rejected as banned")
 	require.Equal(t, 1, c.Releases)
-	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {})
+	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
 	require.NoError(t, err)
 	require.Equal(t, c, removed)
 	left, err := s.Search(ctx, Query{Limit: 10})
@@ -323,7 +316,7 @@ func TestRefusedByAnotherVersion(t *testing.T) {
 	counts, err := CountBanned(ctx, path)
 	require.NoError(t, err)
 	require.Zero(t, counts)
-	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {})
+	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
 	require.NoError(t, err)
 	require.Zero(t, removed)
 	_, err = s.Get(ctx, hash(1))
@@ -477,10 +470,152 @@ func TestStoredTooLongIsNotBanned(t *testing.T) {
 	require.Equal(t, map[Hash]Screened{byName: {Stored: true, Rejected: true}, byPath: {Stored: true, Rejected: true}}, held)
 
 	planted(t, s, "UPDATE torznab_listings SET title = ? WHERE infohash = ?", titled[:])
-	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {})
+	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, removed.Releases)
 	left, err := s.Search(ctx, Query{Limit: 10})
 	require.NoError(t, err)
 	require.ElementsMatch(t, []Hash{byName, byPath, clean}, hashes(left))
+}
+
+// databaseBytes returns what the files of the database in dir hold.
+func databaseBytes(t *testing.T, dir string) []byte {
+	t.Helper()
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var out []byte
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(dir, f.Name()))
+		require.NoError(t, err)
+		out = append(out, b...)
+	}
+	return out
+}
+
+// A prober may report a path that is not among those the store holds, one a
+// prober without this version of the rule did not judge: the release is
+// rejected for it, and of the probe only what it downloaded is kept.
+func TestProbeDoneJudgesThePath(t *testing.T) {
+	ctx := context.Background()
+	for name, tt := range map[string]struct {
+		path, reason string
+		// counted is what CountBanned says of the release's download.
+		counted int
+	}{
+		"banned":   {"Holiday/" + rulestest.BannedName() + ".mkv", "banned", 1},
+		"too long": {tooLong(), "toolong", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			s, db := openAt(t, filepath.Join(dir, "test.db"))
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			h := insertProbeable(t, s, 1, "Holiday", 9, "a.mkv")
+
+			require.NoError(t, s.ProbeDone(ctx, h, Probe{Outcome: ProbeTracks, Path: tt.path, Format: "matroska",
+				Tracks: []Track{{Kind: "video", Width: 1920}}, Downloaded: 1}, t0))
+
+			admitted, err := s.Admit(ctx, []Hash{h}, t0)
+			require.NoError(t, err)
+			require.Empty(t, admitted)
+			stats, err := s.Stats(ctx, t0, 1)
+			require.NoError(t, err)
+			require.Equal(t, map[string]int64{tt.reason: 1}, stats.Rejected)
+			require.NotContains(t, entries(t, s, h), "probed/tracks")
+			require.JSONEq(t, `{"downloaded":1}`, entry(t, s, h, JournalProbed, ProbeUnknown).Detail, "nothing of what was read")
+			c, err := CountBanned(ctx, filepath.Join(dir, "test.db"))
+			require.NoError(t, err)
+			require.Equal(t, tt.counted, c.Downloaded)
+			var probes int
+			require.NoError(t, s.r.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM probe_releases) + (SELECT count(*) FROM probe_tracks)").Scan(&probes))
+			require.Zero(t, probes)
+			require.False(t, bytes.Contains(databaseBytes(t, dir), []byte(tt.path)), "the path is in the database")
+		})
+	}
+}
+
+// A release whose probe record alone holds a banned path, stored unjudged by
+// an earlier version, is counted and removed as banned, and is not admitted.
+func TestStoredProbePathIsJudged(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, db := openAt(t, path)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	probed := insertProbeable(t, s, 1, "Holiday", 9, "a.mkv")
+	clean := insertProbeable(t, s, 2, "Heat.1995", 8, "Heat.1995.mkv")
+	require.NoError(t, s.ProbeDone(ctx, probed, Probe{Outcome: ProbeTracks, Path: "a.mkv"}, t0))
+	planted(t, s, "UPDATE probe_releases SET path = ? || '.mkv' WHERE torrent_id = (SELECT id FROM torrent_releases WHERE infohash = ?)", probed[:])
+
+	counts, err := CountBanned(ctx, path)
+	require.NoError(t, err)
+	require.Equal(t, 1, counts.Torrents)
+	require.Equal(t, 1, counts.Releases)
+
+	admitted, err := s.Admit(ctx, []Hash{probed, clean}, t0)
+	require.NoError(t, err)
+	require.Equal(t, []Hash{clean}, admitted)
+
+	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, removed.Releases)
+}
+
+// A title or a query the rule refuses is also kept apart from any banned
+// torrent: by a search of TMDB, by the match of a title no release has any
+// more, and by the journal of a release a search returned. Each is counted and
+// removed, and those the rule accepts stay.
+func TestCountAndRemoveBannedQueries(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	s, db := openAt(t, path)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	// As NormalQuery and a title key spell them.
+	query := strings.ToLower(rulestest.BannedName())
+	refusedKey, keptKey := "y:"+query, "y:heat 1995"
+
+	kept := insertProbeable(t, s, 1, "Heat.1995", 9, "Heat.1995.mkv")
+	banned := insertProbeable(t, s, 2, "Holiday", 8, "a.mkv")
+	want := func(at time.Time, q string, hs ...Hash) {
+		_, err := s.WantProbe(ctx, hs, ProbeWant{T: "search", Query: q}, at)
+		require.NoError(t, err)
+	}
+	want(t0, query, kept, banned)
+	want(t0.Add(48*time.Hour), "heat", kept)
+	planted(t, s, "UPDATE torrent_releases SET name = ? WHERE infohash = ?", banned[:])
+	for _, q := range []string{query, "heat"} {
+		for _, typ := range []string{TypeMovie, TypeTV} {
+			_, err := s.RecordSearch(ctx, typ, q, nil, t0)
+			require.NoError(t, err)
+		}
+	}
+	for _, key := range []string{refusedKey, keptKey} {
+		_, _, err := s.RecordMatch(ctx, key, Found{Trigger: TriggerWorker}, t0)
+		require.NoError(t, err)
+	}
+	ofBanned := len(entries(t, s, banned))
+
+	counts, err := CountBanned(ctx, path)
+	require.NoError(t, err)
+	require.Equal(t, BannedCounts{Torrents: 1, Releases: 1, Journal: ofBanned + 1, Searches: 2, Matches: 1}, counts)
+
+	removed, err := s.RemoveBanned(ctx, t0, func(c BannedCounts) { require.Equal(t, counts, c) }, nil)
+	require.NoError(t, err)
+	require.Equal(t, counts, removed)
+	left, err := CountBanned(ctx, path)
+	require.NoError(t, err)
+	require.Zero(t, left)
+
+	require.Equal(t, 1, strings.Count(strings.Join(entries(t, s, kept), " "), "probe_wanted/search"), "the search for an accepted query")
+	for _, typ := range []string{TypeMovie, TypeTV} {
+		_, found, err := s.CachedSearch(ctx, typ, "heat", t0.Add(-time.Hour))
+		require.NoError(t, err)
+		require.True(t, found)
+	}
+	var matched string
+	require.NoError(t, s.r.QueryRowContext(ctx, "SELECT group_concat(title_key) FROM tmdb_matches").Scan(&matched))
+	require.Equal(t, keptKey, matched)
+
+	_, err = s.ClearDeleted(ctx)
+	require.NoError(t, err)
+	require.False(t, bytes.Contains(bytes.ToLower(databaseBytes(t, dir)), []byte(query)), "the query is in the database")
 }

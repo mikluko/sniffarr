@@ -100,11 +100,15 @@ func (n *Network) deleteSeed(h Hash, pieces int) error {
 
 // Probe reads the tracks of the torrent's main video file, the largest of a
 // format container reads, downloading the pieces it needs from the peers the
-// DHT names and keeping the torrent seeded when it downloaded any. It needs
-// NetworkConfig.Seed.Dir.
+// DHT names and keeping the torrent seeded when it downloaded any. A seed
+// Seeder.Restore refused fails as its verdict does, and is left as it is. It
+// needs NetworkConfig.Seed.Dir.
 func (n *Network) Probe(ctx context.Context, h Hash, maxBytes int64) (Probed, error) {
 	if n.seeder == nil {
 		return Probed{}, errors.New("probing needs a seed directory")
+	}
+	if reason, ok := n.seeder.refusal(h); ok {
+		return Probed{}, unprobeable(reason)
 	}
 	if err := n.wait(ctx); err != nil {
 		return Probed{}, err
@@ -136,11 +140,8 @@ func (n *Network) Probe(ctx context.Context, h Hash, maxBytes int64) (Probed, er
 	for i, f := range tfs {
 		files[i] = File{Path: f.DisplayPath(), Size: f.Length()}
 	}
-	switch judge(t.Name(), files) {
-	case rules.Banned:
-		return Probed{}, ErrRefused
-	case rules.TooLong:
-		return Probed{}, fmt.Errorf("%w: names too long to be judged", ErrTracksUnknown)
+	if reason := judge(t.Name(), files); reason != rules.Accept {
+		return Probed{}, unprobeable(reason)
 	}
 	i, ok := mainFile(files)
 	if !ok {
@@ -166,6 +167,15 @@ func (n *Network) Probe(ctx context.Context, h Hash, maxBytes int64) (Probed, er
 		return probed, ctx.Err()
 	}
 	return probed, fmt.Errorf("%w: %w", ErrTracksUnknown, err)
+}
+
+// unprobeable is the error Probe fails with for a torrent of the verdict, one
+// other than rules.Accept.
+func unprobeable(reason rules.Reason) error {
+	if reason == rules.TooLong {
+		return fmt.Errorf("%w: names too long to be judged", ErrTracksUnknown)
+	}
+	return ErrRefused
 }
 
 // torrentPieces is the piece layer of a client's torrent with its info.

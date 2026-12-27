@@ -15,12 +15,16 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	sniffarrv1 "sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1"
 	"sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1/sniffarrv1connect"
+	"sarak.sh/mikluko/sniffarr/internal/rules/rulestest"
 )
 
 func TestPlan(t *testing.T) {
@@ -159,6 +163,131 @@ func TestSeederReAddIsJudgedAnew(t *testing.T) {
 	s.check(ctx)
 	require.True(t, second.removed.Load(), "the torrent given last is the one judged, at the first check after it")
 	require.False(t, first.removed.Load())
+}
+
+// A check weighs the refused seeds it keeps with the seeded ones, as Restore
+// does: the oldest go first beyond MaxBytes, and each goes once MaxAge old.
+func TestSeederCheckWeighsRefused(t *testing.T) {
+	const maxAge = 10 * time.Hour
+	added := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	h := Hash{1}
+	for name, tt := range map[string]struct {
+		later time.Duration
+		// seeded is the piece data of a torrent added after the restore.
+		seeded int64
+		goes   bool
+	}{
+		"within the limits":   {time.Minute, 40, false},
+		"the oldest, too big": {time.Minute, 60, true},
+		"too old":             {maxAge, 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			infohash := hex.EncodeToString(h[:])
+			info, err := bencode.Marshal(metainfo.Info{Name: rulestest.BannedName(), PieceLength: 1 << 14, Length: 1})
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "info"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "info", infohash), info, 0o600))
+			state, err := json.Marshal([]seedState{{Infohash: infohash, Added: added, Downloaded: 60}})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "seeds.json"), state, 0o600))
+			now := added
+			s := NewSeeder(SeederConfig{Dir: dir, MaxBytes: 100, MaxAge: maxAge, Now: func() time.Time { return now }})
+			var discarded []Hash
+			require.NoError(t, s.Restore(func(Hash, []byte) (seedTorrent, error) { return &fakeSeed{}, nil },
+				func(h Hash, _ []byte) error { discarded = append(discarded, h); return nil }))
+			require.Empty(t, discarded)
+
+			now = added.Add(tt.later)
+			if tt.seeded > 0 {
+				require.NoError(t, s.Add(t.Context(), Hash{2}, &fakeSeed{}, tt.seeded, info))
+			}
+			s.check(t.Context())
+
+			if !tt.goes {
+				require.Empty(t, discarded)
+				require.Len(t, s.refused, 1)
+				require.FileExists(t, filepath.Join(dir, "info", infohash))
+				return
+			}
+			require.Equal(t, []Hash{h}, discarded)
+			require.Empty(t, s.refused)
+			require.NoFileExists(t, filepath.Join(dir, "info", infohash))
+			require.Equal(t, tt.seeded > 0, s.Has(Hash{2}), "the younger one stays")
+			b, err := os.ReadFile(filepath.Join(dir, "seeds.json"))
+			require.NoError(t, err)
+			require.NotContains(t, string(b), infohash)
+		})
+	}
+}
+
+// A refused seed goes for size before any accepted one, however old, and
+// weighs nothing once its files are gone.
+func TestSeederRefusedGoesFirst(t *testing.T) {
+	accepted, refused, third := Hash{1}, Hash{2}, Hash{3}
+	added := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	info := func(name string) []byte {
+		b, err := bencode.Marshal(metainfo.Info{Name: name, PieceLength: 1 << 14, Length: 1})
+		require.NoError(t, err)
+		return b
+	}
+	for name, tt := range map[string]struct {
+		max int64
+		// removed has -remove-banned delete the refused seed's files before
+		// the restore or after it.
+		removedBefore, removedAfter bool
+		// restored is what Size reports after the restore, and discarded what
+		// the restore and the check delete.
+		restored  int64
+		discarded []Hash
+	}{
+		"over the limit at the restore": {max: 80, restored: 40, discarded: []Hash{refused}},
+		"over the limit at the check":   {max: 100, restored: 90, discarded: []Hash{refused}},
+		"files gone before the restore": {max: 80, removedBefore: true, restored: 40},
+		"files gone under the fetcher":  {max: 100, removedAfter: true, restored: 90},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "info"), 0o755))
+			for h, name := range map[Hash]string{accepted: "Heat.1995.mkv", refused: rulestest.BannedName()} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "info", hex.EncodeToString(h[:])), info(name), 0o600))
+			}
+			state, err := json.Marshal([]seedState{
+				{Infohash: hex.EncodeToString(accepted[:]), Added: added, Downloaded: 40},
+				{Infohash: hex.EncodeToString(refused[:]), Added: added.Add(time.Minute), Downloaded: 50},
+			})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "seeds.json"), state, 0o600))
+			remove := func() {
+				n, err := BannedSeeds(dir, true)
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			}
+			if tt.removedBefore {
+				remove()
+			}
+			s := NewSeeder(SeederConfig{Dir: dir, MaxBytes: tt.max, Now: func() time.Time { return added.Add(2 * time.Minute) }})
+			var discarded []Hash
+			require.NoError(t, s.Restore(func(Hash, []byte) (seedTorrent, error) { return &fakeSeed{}, nil },
+				func(h Hash, _ []byte) error { discarded = append(discarded, h); return nil }))
+			require.True(t, s.Has(accepted))
+			_, bytes := s.Size()
+			assert.Equal(t, tt.restored, bytes)
+			if tt.removedAfter {
+				remove()
+			}
+
+			require.NoError(t, s.Add(t.Context(), third, &fakeSeed{}, 20, info("Ran.1985.mkv")))
+			s.check(t.Context())
+
+			require.True(t, s.Has(accepted), "the accepted seeds fit the limit")
+			require.True(t, s.Has(third))
+			require.Equal(t, tt.discarded, discarded)
+			n, bytes := s.Size()
+			require.Equal(t, 2, n)
+			require.EqualValues(t, 60, bytes)
+		})
+	}
 }
 
 func TestSeederRatioAndRestore(t *testing.T) {

@@ -60,7 +60,7 @@ func TestCheck(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, Check(tt.name, tt.size, tt.files, nil))
+			require.Equal(t, tt.want, Judge(tt.name, tt.files).Check(tt.size, nil))
 		})
 	}
 }
@@ -85,7 +85,7 @@ func TestCheckScripts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			files := []File{{"Sample/外国語.srt", mib}, {"video.mkv", gib}}
-			require.Equal(t, tt.want, Check(tt.name, gib, files, tt.scripts))
+			require.Equal(t, tt.want, Judge(tt.name, files).Check(gib, tt.scripts))
 		})
 	}
 }

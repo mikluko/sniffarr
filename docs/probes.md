@@ -80,19 +80,20 @@ text](components.md#banned-torrents) to be judged, of which it asks for no
 piece), or failed (fewer than `-min-peers` peers within
 `-peer-wait`, the metadata not within `-fetch-timeout`, or the pieces not
 before `-probe-timeout`). A probe that finds the torrent
-[banned](components.md#banned-torrents) by a file path asks for no piece; it
-stores and journals no outcome, and the release is not probed again under that
-version of the rule. The release's journal records each request, once a
-day a search that ordered its probe, with the query, the first hand-out of
-each order with the piece data it may download and when the hold ends,
-and each outcome with the piece data downloaded, the first 32
-tracks read with how many there were when more, the quality the video
-track set, the times the order was
-handed out when that was more than once and, for a failure, whether the
-attempts have run out and, when it waits out a backoff, when it is due
-again. A failed probe is due again after `SNIFFARR_PROBE_BACKOFF`, doubled
-for each failure before; one a request or a search ordered is ordered again
-at P1 for that time, by a message scheduled on
+[banned](components.md#banned-torrents) by its name or a file path asks for no
+piece; it stores and journals no outcome, and the release is not probed again
+under that version of the rule. The API judges the file path a fetcher reports
+too: one that is banned, or has too much text to be judged, rejects the
+release, and of the probe only the piece data it downloaded is journaled. The
+release's journal records each request, once a day a search that ordered its
+probe, with the query, the first hand-out of each order with the piece data it
+may download and when the hold ends, and each outcome with the piece data
+downloaded, the first 32 tracks read with how many there were when more, the
+quality the video track set, the times the order was handed out when that was
+more than once and, for a failure, whether the attempts have run out and, when
+it waits out a backoff, when it is due again. A failed probe is due again after
+`SNIFFARR_PROBE_BACKOFF`, doubled for each failure before; one a request or a
+search ordered is ordered again at P1 for that time, by a message scheduled on
 `sniffarr.orders.probe.retry.<infohash>`. Once
 `SNIFFARR_PROBE_ATTEMPTS` have failed since the release was last read, the
 backoff stays at its last doubling and the release is probed again only once
@@ -156,9 +157,9 @@ directory and
 the torrent in the client, which uploads them to its peers and announces
 itself on the DHT for the torrent every 30 minutes. The fetcher removes a
 torrent and deletes its pieces once it has uploaded as much as it
-downloaded; before that, once it has been seeded for `-seed-max-age`, or,
-oldest first, while the torrents kept hold more than `-seed-max-size` of
-piece data. A probe holds only the head of the file, which few peers lack,
+downloaded; before that, once it has been seeded for `-seed-max-age`, or
+while the torrents kept hold more than `-seed-max-size` of piece data: those
+it refused to reopen first, then the oldest. A probe holds only the head of the file, which few peers lack,
 so the fetcher also removes a torrent that no connected peer needs at the
 first look after the probe, and one that no peer has needed and that has
 uploaded nothing for `-seed-idle`. A peer needs the torrent while its
@@ -171,6 +172,7 @@ torrent restored at a restart, its peers yet to connect, starts its
 `-seed-idle` anew and is not judged at the first look. A torrent past its
 ratio, `-seed-max-age` or `-seed-max-size` at the restart has its pieces
 deleted without being reopened. One [banned](components.md#banned-torrents) at
-the restart, or with too much text to be judged, is not reopened either; short
-of those limits its pieces and its state stay, for another version of the rule
-to judge. Metadata fetches upload nothing.
+the restart, or with too much text to be judged, is not reopened either, and a
+probe asked for it leaves it alone. Its pieces and its state stay, for another
+version of the rule to judge, until it passes one of those limits, at a restart
+or at one of the looks every minute. Metadata fetches upload nothing.

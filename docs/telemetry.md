@@ -106,8 +106,10 @@ counted in none;
 `sniffarr.seed.reason` is `ratio` (uploaded as much as downloaded), `age`
 (seeded for `-seed-max-age`), `useless` (no connected peer needed it at the
 first check after the probe), `idle` (no peer needed it and it uploaded
-nothing for `-seed-idle`) or `size` (oldest beyond `-seed-max-size`), all but
-`ratio` removals before the ratio.
+nothing for `-seed-idle`) or `size` (a refused torrent, else the oldest, beyond
+`-seed-max-size`), all but `ratio` removals before the ratio.
+`sniffarr.seed.stored` is the piece data on disk of the torrents seeded and of
+those kept refused; `sniffarr.seed.torrents` counts the seeded ones.
 
 `sniffarr.queue.evictions` counts only the `no_peers` evictions recorded by
 the API, not orders discarded by the `FETCH_ORDERS` per-subject bound.

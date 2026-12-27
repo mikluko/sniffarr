@@ -131,8 +131,8 @@ type seedEntry struct {
 type SeederConfig struct {
 	// Dir holds the state file and the info of each torrent; required.
 	Dir string
-	// MaxBytes caps the piece data kept, the oldest torrents removed first;
-	// DefaultSeedMaxBytes.
+	// MaxBytes caps the piece data kept, refused torrents removed first and
+	// then the oldest; DefaultSeedMaxBytes.
 	MaxBytes int64
 	// MaxAge caps how long a torrent is seeded; DefaultSeedMaxAge.
 	MaxAge time.Duration
@@ -149,18 +149,40 @@ type SeederConfig struct {
 	Now   func() time.Time
 }
 
+// status is what plan weighs at now of a torrent not opened since it was
+// saved.
+func (st seedState) status(now time.Time) seedStatus {
+	return seedStatus{added: st.Added, downloaded: st.Downloaded, uploaded: st.Uploaded, active: now}
+}
+
+// refusedStatus is status for a refused torrent of h.
+func (s *Seeder) refusedStatus(h Hash, st seedState, now time.Time) seedStatus {
+	status := st.status(now)
+	status.refused, status.gone = true, s.infoGone(h)
+	return status
+}
+
+// infoGone reports whether the info of h is not there, and so neither is its
+// data: BannedSeeds deletes the data first.
+func (s *Seeder) infoGone(h Hash) bool {
+	_, err := os.Stat(s.infoPath(h))
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 // Seeder keeps torrents a probe downloaded pieces of in their swarms until
 // each has uploaded as much as it downloaded, removing it then, or earlier
 // once it is MaxAge old, when no connected peer needs it at the first check
-// after Add or for Idle without an upload, or when it is the oldest beyond
-// MaxBytes. It is safe for concurrent use.
+// after Add or for Idle without an upload, or for MaxBytes, the oldest first
+// and any refused one before those. It is safe for concurrent use.
 type Seeder struct {
 	cfg SeederConfig
 
 	mu      sync.Mutex
 	entries []*seedEntry
-	// refused are the states Restore seeded nothing of, kept for the next one.
+	// refused are the states Restore seeded nothing of, kept for the next one,
+	// and discard what deletes one that reaches a limit before it.
 	refused []seedState
+	discard seedDiscarder
 	// reported is the upload each entry's counter reached, by hash.
 	reported map[Hash]int64
 	// unsent is the upload Ingest has not been told of; Run alone uses it.
@@ -199,7 +221,7 @@ func NewSeeder(cfg SeederConfig) *Seeder {
 		otel.Handle(err)
 	}
 	_, err = m.Int64ObservableGauge("sniffarr.seed.stored", metric.WithUnit("By"),
-		metric.WithDescription("Piece data of the seeded torrents kept on disk."),
+		metric.WithDescription("Piece data of the seeded and the refused torrents kept on disk."),
 		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
 			_, b := s.Size()
 			o.Observe(b)
@@ -211,12 +233,18 @@ func NewSeeder(cfg SeederConfig) *Seeder {
 	return s
 }
 
-// Size returns how many torrents are seeded and the piece data they keep.
+// Size returns how many torrents are seeded, and the piece data kept on disk
+// for them and for the refused ones, which MaxBytes caps.
 func (s *Seeder) Size() (torrents int, bytes int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range s.entries {
 		bytes += e.downloaded
+	}
+	for _, st := range s.refused {
+		if h, ok := st.hash(); ok {
+			bytes += s.refusedStatus(h, st, time.Time{}).onDisk()
+		}
 	}
 	return len(s.entries), bytes
 }
@@ -231,11 +259,11 @@ func (s *Seeder) infoPath(h Hash) string {
 // they uploaded before, and deletes with discard, unopened, those plan
 // removes by ratio, MaxAge or MaxBytes. A torrent that fails to open is
 // forgotten; a missing state file restores none. One rules.Judge does not
-// accept is not opened, and keeps its state, info and data: the next Restore
-// passes it over again, unless another rules.BannedVersion accepts it. A
-// restored torrent starts its Idle at the restore and, its peers yet to
-// connect, is not judged at the first check as an added one is. It is called
-// before Add, Run and check.
+// accept is not opened, and keeps its state, info and data until it reaches
+// one of those limits: the next Restore passes it over again, unless another
+// rules.BannedVersion accepts it. A restored torrent starts its Idle at the
+// restore and, its peers yet to connect, is not judged at the first check as
+// an added one is. It is called before Add, Run and check.
 func (s *Seeder) Restore(open seedOpener, discard seedDiscarder) error {
 	b, err := os.ReadFile(s.statePath())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -262,7 +290,10 @@ func (s *Seeder) Restore(open seedOpener, discard seedDiscarder) error {
 	now := s.cfg.Now()
 	status := make([]seedStatus, len(seeds))
 	for i, sd := range seeds {
-		status[i] = seedStatus{added: sd.st.Added, downloaded: sd.st.Downloaded, uploaded: sd.st.Uploaded, active: now}
+		info, err := os.ReadFile(s.infoPath(sd.h))
+		status[i] = sd.st.status(now)
+		status[i].refused = err == nil && sd.st.isRefused(info)
+		status[i].gone = errors.Is(err, fs.ErrNotExist)
 	}
 	why := plan(status, now, s.cfg)
 	var entries []*seedEntry
@@ -271,19 +302,12 @@ func (s *Seeder) Restore(open seedOpener, discard seedDiscarder) error {
 	for i, sd := range seeds {
 		h, st := sd.h, sd.st
 		infohash := hex.EncodeToString(h[:])
-		info, err := os.ReadFile(s.infoPath(h))
 		if why[i] != "" {
-			if err != nil {
-				info = nil
-			}
-			if err := errors.Join(err, discard(h, info)); err != nil {
-				s.cfg.Log.Warn("seed not discarded", "infohash", infohash, "err", err)
-			}
-			_ = os.Remove(s.infoPath(h))
-			s.removed(context.Background(), h, why[i], st.Downloaded, st.Uploaded)
+			s.discardUnopened(context.Background(), h, st, why[i], discard)
 			continue
 		}
-		if err == nil && st.isRefused(info) {
+		info, err := os.ReadFile(s.infoPath(h))
+		if err == nil && status[i].refused {
 			s.cfg.Log.Warn("refused seed not restored, its info and data stay on disk", "infohash", infohash)
 			st.Infohash, st.Refused = "", &seedRefusal{Infohash: infohash, Version: rules.BannedVersion}
 			refused = append(refused, st)
@@ -303,8 +327,42 @@ func (s *Seeder) Restore(open seedOpener, discard seedDiscarder) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries, s.refused, s.reported = entries, refused, reported
+	s.entries, s.refused, s.discard, s.reported = entries, refused, discard, reported
 	return s.saveLocked()
+}
+
+// discardUnopened deletes with discard the torrent of h and state st, which
+// was not opened and which plan removes for why.
+func (s *Seeder) discardUnopened(ctx context.Context, h Hash, st seedState, why string, discard seedDiscarder) {
+	info, err := os.ReadFile(s.infoPath(h))
+	if err != nil {
+		info = nil
+	}
+	if err := errors.Join(err, discard(h, info)); err != nil {
+		s.cfg.Log.Warn("seed not discarded", "infohash", hex.EncodeToString(h[:]), "err", err)
+	}
+	_ = os.Remove(s.infoPath(h))
+	s.removed(ctx, h, why, st.Downloaded, st.Uploaded)
+}
+
+// refusal returns the verdict on a seed Restore did not open as refused,
+// rules.TooLong or else rules.Banned, and false for any other torrent.
+func (s *Seeder) refusal(h Hash) (rules.Reason, bool) {
+	s.mu.Lock()
+	refused := slices.ContainsFunc(s.refused, func(st seedState) bool {
+		of, ok := st.hash()
+		return ok && of == h
+	})
+	s.mu.Unlock()
+	if !refused {
+		return rules.Accept, false
+	}
+	if info, err := os.ReadFile(s.infoPath(h)); err == nil {
+		if reason, err := judgeInfo(info); err == nil && reason == rules.TooLong {
+			return reason, true
+		}
+	}
+	return rules.Banned, true
 }
 
 // Add seeds t, of which downloaded bytes of piece data were downloaded,
@@ -367,16 +425,17 @@ func (s *Seeder) read() map[*seedEntry]seedActivity {
 	return read
 }
 
-// check removes the torrents plan says to, saves the state, and returns
-// the upload since the last check, which it also counts. A torrent added
-// while it reads the torrents is kept, as one a peer needs.
+// check removes the torrents plan says to, of those seeded and those Restore
+// refused, saves the state, and returns the upload since the last check, which
+// it also counts. A torrent added while it reads the torrents is kept, as one
+// a peer needs.
 func (s *Seeder) check(ctx context.Context) int64 {
 	read := s.read()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.cfg.Now()
 	var uploaded int64
-	status := make([]seedStatus, len(s.entries))
+	status := make([]seedStatus, len(s.entries), len(s.entries)+len(s.refused))
 	for i, e := range s.entries {
 		a, ok := read[e]
 		if !ok {
@@ -396,7 +455,13 @@ func (s *Seeder) check(ctx context.Context) int64 {
 			fresh: e.fresh, needed: a.needed, active: e.active}
 		e.fresh = false
 	}
+	for _, st := range s.refused {
+		// A state in refused has a hash: Restore drops the others.
+		h, _ := st.hash()
+		status = append(status, s.refusedStatus(h, st, now))
+	}
 	why := plan(status, now, s.cfg)
+	s.sweepRefusedLocked(ctx, why[len(s.entries):])
 	kept := s.entries[:0]
 	for i, e := range s.entries {
 		if why[i] == "" {
@@ -416,6 +481,22 @@ func (s *Seeder) check(ctx context.Context) int64 {
 		s.cfg.Log.Warn("save seeds", "err", err)
 	}
 	return uploaded
+}
+
+// sweepRefusedLocked discards each refused torrent that why, in their order,
+// gives a reason to remove.
+func (s *Seeder) sweepRefusedLocked(ctx context.Context, why []string) {
+	kept := s.refused[:0]
+	for i, st := range s.refused {
+		h, ok := st.hash()
+		if why[i] == "" || !ok {
+			kept = append(kept, st)
+			continue
+		}
+		s.discardUnopened(ctx, h, st, why[i], s.discard)
+	}
+	clear(s.refused[len(kept):])
+	s.refused = kept
 }
 
 // removed counts and logs the removal of the torrent of h for why.
@@ -506,14 +587,25 @@ type seedStatus struct {
 	// it or it last uploaded.
 	fresh, needed bool
 	active        time.Time
+	// refused marks a torrent kept unopened for what it is, and gone one
+	// whose files are no longer there.
+	refused, gone bool
 }
 
-// plan returns, for each torrent of seeds in the order they were added,
-// why to remove it at now, or "" to keep it: seedRatio once it uploaded as
-// much as it downloaded, else seedAge once older than cfg.MaxAge, else
-// seedUseless when fresh and not needed, else seedIdle once inactive for
-// cfg.Idle, else seedSize while the torrents kept, oldest first, download
-// more than cfg.MaxBytes.
+// onDisk is the piece data the torrent keeps.
+func (st seedStatus) onDisk() int64 {
+	if st.gone {
+		return 0
+	}
+	return st.downloaded
+}
+
+// plan returns, for each torrent of seeds, why to remove it at now, or "" to
+// keep it: seedRatio once it uploaded as much as it downloaded, else seedAge
+// once older than cfg.MaxAge, else seedUseless when fresh and not needed, else
+// seedIdle once inactive for cfg.Idle, else seedSize while the torrents kept
+// have more than cfg.MaxBytes on disk: the refused ones first, the oldest
+// first within each.
 func plan(seeds []seedStatus, now time.Time, cfg SeederConfig) []string {
 	why := make([]string, len(seeds))
 	var kept int64
@@ -528,16 +620,29 @@ func plan(seeds []seedStatus, now time.Time, cfg SeederConfig) []string {
 		case now.Sub(st.active) >= cfg.Idle:
 			why[i] = seedIdle
 		default:
-			kept += st.downloaded
+			kept += st.onDisk()
 		}
 	}
-	for i, st := range seeds {
+	order := make([]int, len(seeds))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		switch {
+		case seeds[a].refused == seeds[b].refused:
+			return seeds[a].added.Compare(seeds[b].added)
+		case seeds[a].refused:
+			return -1
+		}
+		return 1
+	})
+	for _, i := range order {
 		if kept <= cfg.MaxBytes {
 			break
 		}
-		if why[i] == "" {
+		if why[i] == "" && !seeds[i].gone {
 			why[i] = seedSize
-			kept -= st.downloaded
+			kept -= seeds[i].downloaded
 		}
 	}
 	return why

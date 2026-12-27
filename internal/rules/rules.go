@@ -12,10 +12,10 @@ import (
 	"sarak.sh/mikluko/sniffarr/internal/rot13"
 )
 
-// MinSize is the smallest torrent, in bytes, that Check accepts.
+// MinSize is the smallest torrent, in bytes, that Judged.Check accepts.
 const MinSize = 50 << 20
 
-// Reason is why Check rejected a torrent; the empty Reason accepts it.
+// Reason is why Judged.Check rejected a torrent; the empty Reason accepts it.
 type Reason string
 
 const (
@@ -117,17 +117,12 @@ func words(alternatives string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + alternatives + `)(?:$|[^\p{L}\p{N}])`)
 }
 
-// Check returns why the torrent should be rejected, or Accept. A torrent
-// without files is judged as a single file named name of the given size. An
-// .iso counts as video when the torrent or file name names a DVD or Blu-ray
-// copy, and as software otherwise. Only the name is judged by scripts; nil
-// scripts are those of DefaultScripts. The verdict of Judge goes before every
-// other reason.
-func Check(name string, size int64, files []File, scripts Scripts) Reason {
-	return Judge(name, files).Check(size, scripts)
-}
-
-// Check is the function Check of the torrent judged.
+// Check returns why the torrent judged, of the given size, should be rejected,
+// or Accept. A torrent without files is judged as a single file of that name
+// and size. An .iso counts as video when the torrent or file name names a DVD
+// or Blu-ray copy, and as software otherwise. Only the name is judged by
+// scripts; nil scripts are those of DefaultScripts. The verdict of Judge goes
+// before every other reason.
 func (j Judged) Check(size int64, scripts Scripts) Reason {
 	if j.reason != Accept {
 		return j.reason

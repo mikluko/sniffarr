@@ -28,7 +28,6 @@ linters:
       - {linters: [gocognit], path: '^internal/search/works\.go$', text: 'func `\(\*Browser\)\.SearchTitles` is'}
       - {linters: [gocognit], path: '^internal/server/server_test\.go$', text: 'func `value` is'}
       - {linters: [gocognit], path: '^internal/sniff/completion_test\.go$', text: 'func `BenchmarkProbeCompletion` is'}
-      - {linters: [gocognit], path: '^internal/sniff/seed\.go$', text: 'func `\(\*Seeder\)\.Restore` is'}
       - {linters: [gocognit], path: '^internal/sniff/sniff_test\.go$', text: 'func `\(\*fakeIngest\)\.Fetch` is'}
       - {linters: [gocognit], path: '^internal/sources/poller\.go$', text: 'func `\(\*Poller\)\.Round` is'}
       - {linters: [gocognit], path: '^internal/store/arr_events\.go$', text: 'func `\(\*Store\)\.RecordArr` is'}

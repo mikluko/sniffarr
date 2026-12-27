@@ -20,37 +20,140 @@ type bannedConfig struct {
 	count, remove bool
 	// db is SNIFFARR_DB and seeds -probe-dir; either may be empty.
 	db, seeds string
+	// free replaces freeRoom; nil keeps it.
+	free func(dir string) (int64, error)
 }
 
 // runBanned counts, or with -remove-banned removes, the banned torrents of
 // the database and the seed directory of cfg, and logs the counts alone.
 // Before the first delete it says what it is to delete from both, and after
-// an error what it did delete.
+// an error what it did delete. A removal from a database then clears the
+// deleted names from its files, and deletes nothing without the free room
+// that takes, or while a reader holds the -wal.
 func runBanned(ctx context.Context, cfg bannedConfig, log *slog.Logger) error {
 	if cfg.remove && cfg.seeds != "" {
 		// An error here comes back from the removal, which goes on past it.
 		n, _ := sniff.BannedSeeds(cfg.seeds, false)
 		log.Info("to be removed from the seed directory, info and data, for good", "torrents", n)
 	}
-	if cfg.db != "" {
-		counts, err := bannedStore(ctx, cfg, log)
-		switch {
-		case cfg.remove && (err == nil || counts != store.BannedCounts{}):
-			log.Info("removed from the database", removedAttrs(counts)...)
-		case err == nil:
-			log.Info("banned in the database", append(removedAttrs(counts), "probed", counts.Probed, "downloaded", counts.Downloaded)...)
-		}
-		if err != nil {
-			if cfg.remove && cfg.seeds != "" {
-				log.Info("nothing removed from the seed directory")
-			}
-			return fmt.Errorf("database: %w", err)
-		}
+	switch {
+	case cfg.db == "":
+		return runBannedSeeds(cfg, log)
+	case cfg.remove:
+		return removeBanned(ctx, cfg, log)
 	}
+	counts, err := countBannedStore(ctx, cfg.db)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	log.Info("banned in the database", append(removedAttrs(counts), "probed", counts.Probed, "downloaded", counts.Downloaded)...)
 	if cfg.seeds == "" {
 		return nil
 	}
 	return runBannedSeeds(cfg, log)
+}
+
+// removeBanned is runBanned for a removal from a database, past the plan of
+// the seed directory. It deletes nothing of the seed directory unless the
+// database's part succeeded whole, and clears the database last, which takes
+// as long as the database is large.
+func removeBanned(ctx context.Context, cfg bannedConfig, log *slog.Logger) error {
+	kept := func(err error) error {
+		if cfg.seeds != "" {
+			log.Info("nothing removed from the seed directory")
+		}
+		return fmt.Errorf("database: %w", err)
+	}
+	// Opening for writing would create a database that is not there.
+	if _, err := os.Stat(cfg.db); errors.Is(err, fs.ErrNotExist) {
+		return kept(err)
+	}
+	db, err := database.Open(ctx, cfg.db, database.Options{Service: "sniffarr", Log: log})
+	if err != nil {
+		return kept(err)
+	}
+	defer db.Close()
+	s, err := store.New(ctx, db, store.Options{})
+	if err != nil {
+		return kept(err)
+	}
+	if err := s.EmptyLog(ctx); err != nil {
+		return kept(fmt.Errorf("nothing deleted: %w", err))
+	}
+	room, err := clearRoom(ctx, cfg, s, log)
+	if err != nil {
+		return kept(fmt.Errorf("nothing deleted: %w", err))
+	}
+	counts, err := s.RemoveBanned(ctx, time.Now(), func(c store.BannedCounts) {
+		log.Info("to be removed from the database, journal entries included, for good", removedAttrs(c)...)
+	}, room)
+	if err == nil || counts != (store.BannedCounts{}) {
+		log.Info("removed from the database", removedAttrs(counts)...)
+	}
+	if err != nil {
+		return kept(fmt.Errorf("run -remove-banned again to finish: %w", err))
+	}
+	var seeds error
+	if cfg.seeds != "" {
+		seeds = runBannedSeeds(cfg, log)
+	}
+	return errors.Join(seeds, clearDeleted(ctx, cfg, s, log))
+}
+
+// clearRoom fails when the room ClearDeleted needs is not there. The function
+// it returns fails once half of what is needed beside the database is all that
+// is left: a full disk would keep the next run from emptying the -wal.
+func clearRoom(ctx context.Context, cfg bannedConfig, s *store.Store, log *slog.Logger) (func() error, error) {
+	beside, temp, err := s.ClearNeed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	free := cfg.free
+	if free == nil {
+		free = freeRoom
+	}
+	dir, err := databaseDir(cfg.db)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		n, err := free(dir)
+		if err == nil && n < beside/2 {
+			err = fmt.Errorf("%w: %d bytes in %s", store.ErrNoRoom, n, dir)
+		}
+		return err
+	}, checkRoom(dir, beside, temp, free, log)
+}
+
+// clearDeleted runs ClearDeleted and says what it left of the deleted words
+// in the full-text index. A reader that came during the removal does not stop
+// it while there is room for the -wal it keeps.
+func clearDeleted(ctx context.Context, cfg bannedConfig, s *store.Store, log *slog.Logger) error {
+	log.Info("clearing the deleted names from the database; other writes wait meanwhile")
+	start := time.Now()
+	tombstones, err := clearWithRoom(ctx, cfg, s, log)
+	if err == nil || errors.Is(err, store.ErrLogHeld) {
+		log.Info("tombstones left in the full-text index", "tombstones", tombstones, "took", time.Since(start))
+	}
+	if err != nil {
+		return fmt.Errorf("clear the deleted names, run -remove-banned again: %w", err)
+	}
+	return nil
+}
+
+func clearWithRoom(ctx context.Context, cfg bannedConfig, s *store.Store, log *slog.Logger) (int64, error) {
+	held := s.EmptyLog(ctx)
+	if held != nil && !errors.Is(held, store.ErrLogHeld) {
+		return 0, held
+	}
+	_, err := clearRoom(ctx, cfg, s, log)
+	switch {
+	case err != nil && held != nil:
+		return 0, fmt.Errorf("%w: %w", err, held)
+	case err != nil:
+		return 0, err
+	}
+	return s.ClearDeleted(ctx)
 }
 
 // runBannedSeeds is runBanned for the seed directory alone, past its plan.
@@ -70,28 +173,13 @@ func runBannedSeeds(cfg bannedConfig, log *slog.Logger) error {
 
 // removedAttrs are the counts of what a removal deletes.
 func removedAttrs(c store.BannedCounts) []any {
-	return []any{"torrents", c.Torrents, "releases", c.Releases, "listings", c.Listings, "events", c.Events, "journal", c.Journal}
+	return []any{"torrents", c.Torrents, "releases", c.Releases, "listings", c.Listings, "events", c.Events, "journal", c.Journal,
+		"searches", c.Searches, "matches", c.Matches}
 }
 
-func bannedStore(ctx context.Context, cfg bannedConfig, log *slog.Logger) (store.BannedCounts, error) {
-	var counts store.BannedCounts
-	// Opening for writing would create a database that is not there.
-	if _, err := os.Stat(cfg.db); errors.Is(err, fs.ErrNotExist) {
-		return counts, err
+func countBannedStore(ctx context.Context, path string) (store.BannedCounts, error) {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return store.BannedCounts{}, err
 	}
-	if !cfg.remove {
-		return store.CountBanned(ctx, cfg.db)
-	}
-	db, err := database.Open(ctx, cfg.db, database.Options{Service: "sniffarr", Log: log})
-	if err != nil {
-		return counts, err
-	}
-	defer db.Close()
-	s, err := store.New(ctx, db, store.Options{})
-	if err != nil {
-		return counts, err
-	}
-	return s.RemoveBanned(ctx, time.Now(), func(c store.BannedCounts) {
-		log.Info("to be removed from the database, journal entries included, for good", removedAttrs(c)...)
-	})
+	return store.CountBanned(ctx, path)
 }

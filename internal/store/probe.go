@@ -14,6 +14,7 @@ import (
 	"sarak.sh/mikluko/sniffarr/internal/audio"
 	"sarak.sh/mikluko/sniffarr/internal/container"
 	"sarak.sh/mikluko/sniffarr/internal/names"
+	"sarak.sh/mikluko/sniffarr/internal/rules"
 )
 
 // LayerProbe decides an audio probability or a quality by the tracks a probe
@@ -397,7 +398,9 @@ func probed(ctx context.Context, tx *sql.Tx, id int64, p Probe, at time.Time) er
 // when every audio track gives another language, over a marker unless the
 // release stores an audio file of its own. Its journal entry lists the first
 // journalTracks tracks, with tracks_total when there were more, and the
-// quality the video track set.
+// quality the video track set. A path rules.Judge does not accept rejects the
+// release as Admit does, and of the probe only the bytes it downloaded are
+// journaled, which CountBanned reads.
 func (s *Store) ProbeDone(ctx context.Context, h Hash, p Probe, at time.Time) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		var id int64
@@ -407,6 +410,12 @@ func (s *Store) ProbeDone(ctx context.Context, h Hash, p Probe, at time.Time) er
 		}
 		if err != nil {
 			return err
+		}
+		if reason := rules.Judge("", []rules.File{{Path: p.Path}}).Reason(); reason != rules.Accept {
+			if _, err := reject(ctx, tx, h, reason, at); err != nil || p.Downloaded == 0 {
+				return err
+			}
+			return journal(ctx, tx, h, at, JournalProbed, ProbeUnknown, Detail("downloaded", p.Downloaded))
 		}
 		if err := probed(ctx, tx, id, p, at); err != nil {
 			return err

@@ -301,8 +301,9 @@ Every way in is checked. A fetched torrent, a Torznab listing or a Radarr or
 Sonarr event that is banned is not stored, and its infohash is not queued: the
 infohash is remembered as refused, and the name is neither stored, journaled
 nor logged. A stored release with a banned name is never handed to a prober, a
-probe that finds a banned file path asks for no piece, and a banned seed is not
-opened again at a restart.
+probe that finds a banned name or file path asks for no piece, a probe result
+that reports a banned file path is not stored, and a banned seed is not opened
+again at a restart.
 
 A refusal holds for one version of the rule, `BannedVersion`, which changes
 with what the rule matches. An infohash another version refused is fetched

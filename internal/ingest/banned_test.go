@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"strings"
 	"syscall"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	sniffarrv1 "sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1"
 	"sarak.sh/mikluko/sniffarr/internal/rules"
@@ -81,6 +84,45 @@ func TestProbeResultRefused(t *testing.T) {
 	}
 }
 
+// A prober that did not judge the file it read reports a banned path: the
+// release is rejected, and a probe asked for it is not handed out.
+func TestProbeResultBannedPath(t *testing.T) {
+	f := newProbeFixture(t, ProbeConfig{})
+	reader := sdkmetric.NewManualReader()
+	f.s.Meter = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	h := f.insert(t, 1, "Holiday", 5)
+	f.order(t, store.PriorityRequest, h)
+	require.NotNil(t, f.task(t))
+	f.result(t, &sniffarrv1.ProbeResultRequest{Infohash: h[:], Outcome: &sniffarrv1.ProbeResultRequest_File{
+		File: &sniffarrv1.ProbedFile{Path: rulestest.BannedName() + ".mkv", Format: "matroska"}}})
+	f.order(t, store.PriorityRequest, h)
+	require.Nil(t, f.task(t))
+	held, err := f.st.Screen(t.Context(), []store.Hash{h}, f.s.now())
+	require.NoError(t, err)
+	require.True(t, held[h].Rejected)
+	require.Equal(t, map[string]int64{"refused": 1}, probeResults(t, reader), "not tracks")
+}
+
+// probeResults returns sniffarr.probe.results by outcome.
+func probeResults(t *testing.T, reader sdkmetric.Reader) map[string]int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	byOutcome := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != "sniffarr.probe.results" {
+				continue
+			}
+			for _, p := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				o, _ := p.Attributes.Value("sniffarr.probe.outcome")
+				byOutcome[o.AsString()] = p.Value
+			}
+		}
+	}
+	return byOutcome
+}
+
 // What another version of the rule refused is fetched when it is next seen,
 // and then taken in or refused by this one.
 func TestRefusedByAnotherVersionIsFetched(t *testing.T) {
@@ -125,17 +167,19 @@ func worked(t *testing.T) time.Duration {
 // The largest torrent the rules judge is stored with half the processor time a
 // result has. A busy host may spoil a measurement, not five.
 func TestLongestTorrentIsStoredInTime(t *testing.T) {
-	f := newIntakeFixture(t)
 	name, files := rulestest.Longest()
 	inTime := false
-	for b := byte(1); b <= 5 && !inTime; b++ {
-		r := f.taken(t, b, name, files)
+	for try := 0; try < 5 && !inTime; try++ {
+		// A failed result hands its order back to the queue, to be taken again
+		// in place of the next one, so each try has a queue of its own.
+		f := newIntakeFixture(t)
+		r := f.taken(t, 1, name, files)
 		before := worked(t)
 		if err := f.s.result(t.Context(), 1, r); err != nil {
 			continue
 		}
 		inTime = worked(t)-before < resultTimeout/2
-		stored, err := f.st.Get(t.Context(), store.Hash{b})
+		stored, err := f.st.Get(t.Context(), store.Hash{1})
 		require.NoError(t, err)
 		require.EqualValues(t, len(files), stored.FileCount)
 	}

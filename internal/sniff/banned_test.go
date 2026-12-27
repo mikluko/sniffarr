@@ -111,6 +111,48 @@ func TestProbeRefusesBanned(t *testing.T) {
 	require.EqualValues(t, rules.BannedVersion, req.GetRuleVersion())
 }
 
+// A probe asked for a seed that was not opened again for what it is asks the
+// swarm for nothing, and leaves the data and the state of the seed as they are.
+func TestProbeKeepsRefusedSeed(t *testing.T) {
+	const pieceLength = 1 << 14
+	for name, tt := range map[string]struct {
+		info metainfo.Info
+		want error
+	}{
+		"banned":   {metainfo.Info{Name: rulestest.BannedName(), PieceLength: pieceLength, Length: 1}, ErrRefused},
+		"too long": {tooLongInfo(), ErrTracksUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The torrent in the swarm is one a probe would read.
+			h, peer := dataSeed(t, "Heat.1995.mkv", testMKV(16*pieceLength), pieceLength)
+			dir := t.TempDir()
+			infohash := hex.EncodeToString(h[:])
+			info, err := bencode.Marshal(tt.info)
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "info"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "info", infohash), info, 0o600))
+			state, err := json.Marshal([]seedState{{Infohash: infohash, Added: time.Now(), Downloaded: pieceLength}})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "seeds.json"), state, 0o600))
+			data := filepath.Join(dir, "data", infohash, "kept")
+			require.NoError(t, os.MkdirAll(filepath.Dir(data), 0o755))
+			require.NoError(t, os.WriteFile(data, []byte("x"), 0o600))
+			n := started(t, NetworkConfig{Port: freePort(t), Passive: true, FetchTimeout: 10 * time.Second, Seed: SeederConfig{Dir: dir}}, [20]byte{})
+			n.swarm = peerSwarm{swarm: n.swarm, peer: peer.Addr.(netip.AddrPort)}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+
+			probed, err := n.Probe(ctx, h, 4*pieceLength)
+			require.ErrorIs(t, err, tt.want)
+			require.Zero(t, probed.Downloaded)
+			_, ok := n.client.Torrent(metainfo.Hash(h))
+			require.False(t, ok, "the swarm is not joined")
+			require.FileExists(t, data)
+			require.FileExists(t, filepath.Join(dir, "info", infohash))
+		})
+	}
+}
+
 func TestBannedSeeds(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

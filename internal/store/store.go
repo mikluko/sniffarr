@@ -57,6 +57,9 @@ type Store struct {
 	journalDeleted metric.Int64Counter
 	// backfillBatch is the most rows one Backfill transaction updates.
 	backfillBatch int
+	// logWait is how long ClearDeleted waits for the readers to let go of
+	// the write-ahead log.
+	logWait time.Duration
 
 	keyMu  sync.Mutex
 	key    sketch.Key
@@ -105,7 +108,7 @@ func New(ctx context.Context, db *database.DB, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, w: db.W, r: db.R, opts: opts, deleted: deleted, journalDeleted: journalDeleted, backfillBatch: backfillBatch}
+	s := &Store{db: db, w: db.W, r: db.R, opts: opts, deleted: deleted, journalDeleted: journalDeleted, backfillBatch: backfillBatch, logWait: logWait}
 	dead, err := m.Int64ObservableGauge("sniffarr.queue.dead", metric.WithUnit("{infohash}"),
 		metric.WithDescription("Infohashes kept out of the queue after their last failed attempt."))
 	if err != nil {

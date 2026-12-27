@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -137,5 +138,228 @@ func TestRunBanned(t *testing.T) {
 		require.NoError(t, run(ctx, cfg, slog.New(slog.NewTextHandler(&log, nil))))
 		require.Contains(t, log.String(), tt.want)
 		require.False(t, strings.Contains(log.String(), "Holiday"), "counts alone")
+	}
+}
+
+// filesHold reports whether the database at path or a file beside it has part.
+func filesHold(t *testing.T, path, part string) bool {
+	t.Helper()
+	files, err := filepath.Glob(path + "*")
+	require.NoError(t, err)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		require.NoError(t, err)
+		if bytes.Contains(bytes.ToLower(b), []byte(part)) {
+			return true
+		}
+	}
+	return false
+}
+
+// A removal clears what it deleted from the database's files, and a run with
+// nothing left to delete clears again.
+func TestRunBannedClears(t *testing.T) {
+	path, db, s := bannedDB(t)
+	// The release is indexed under the name it was stored with.
+	storeBanned(t, db, s)
+	require.NoError(t, db.Close())
+	require.True(t, filesHold(t, path, "oliday"))
+
+	for _, want := range []string{"torrents=1 releases=1", "torrents=0 releases=0"} {
+		log, err := runWith(t, "-remove-banned", path, "")
+		require.NoError(t, err)
+		require.Contains(t, log, `msg="removed from the database" `+want)
+		require.Contains(t, log, `msg="free room needed to clear the deleted names"`)
+		require.Contains(t, log, `msg="tombstones left in the full-text index" tombstones=0`)
+		require.False(t, filesHold(t, path, "oliday"))
+	}
+}
+
+// Without the free room that clearing takes nothing is deleted.
+func TestRunBannedWithoutRoom(t *testing.T) {
+	path, db, s := bannedDB(t)
+	storeBanned(t, db, s)
+	require.NoError(t, db.Close())
+	seeds := t.TempDir()
+	info, err := bencode.Marshal(metainfo.Info{Name: rulestest.BannedName(), PieceLength: 1 << 14, Length: 1})
+	require.NoError(t, err)
+	kept := filepath.Join(seeds, "info", strings.Repeat("01", 20))
+	require.NoError(t, os.MkdirAll(filepath.Dir(kept), 0o755))
+	require.NoError(t, os.WriteFile(kept, info, 0o600))
+
+	cfg, err := load([]string{"-remove-banned", "-probe-dir", seeds}, env("SNIFFARR_DB", path), io.Discard)
+	require.NoError(t, err)
+	cfg.banned.free = func(string) (int64, error) { return 1, nil }
+	var log bytes.Buffer
+	err = run(context.Background(), cfg, slog.New(slog.NewTextHandler(&log, nil)))
+	require.ErrorContains(t, err, "not enough free room")
+	require.Regexp(t, `need_bytes=[1-9][0-9]* free_bytes=1`, log.String())
+	require.NotContains(t, log.String(), `msg="removed from`)
+	require.Contains(t, log.String(), `msg="nothing removed from the seed directory"`)
+	require.FileExists(t, kept)
+
+	counted, err := runWith(t, "-count-banned", path, "")
+	require.NoError(t, err)
+	require.Contains(t, counted, `msg="banned in the database" torrents=1 releases=1`)
+}
+
+// hold begins a read of db that lasts until the returned function ends it.
+func hold(t *testing.T, db *database.DB) func() {
+	t.Helper()
+	reader, err := db.R.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	var n int
+	require.NoError(t, reader.QueryRow("SELECT count(*) FROM torrent_releases").Scan(&n))
+	return func() { require.NoError(t, reader.Rollback()) }
+}
+
+// While a reader holds the -wal nothing is deleted, and counting leaves the
+// -wal as it is.
+func TestRunBannedLogHeld(t *testing.T) {
+	path, db, s := bannedDB(t)
+	storeBanned(t, db, s)
+	release := hold(t, db)
+	before, err := db.WALSize()
+	require.NoError(t, err)
+	require.Positive(t, before)
+
+	log, err := runWith(t, "-remove-banned", path, "")
+	require.ErrorIs(t, err, store.ErrLogHeld)
+	require.ErrorContains(t, err, "nothing deleted: the -wal")
+	require.NotContains(t, log, `msg="removed from`)
+
+	release()
+	log, err = runWith(t, "-count-banned", path, "")
+	require.NoError(t, err)
+	require.Contains(t, log, `msg="banned in the database" torrents=1 releases=1`)
+	after, err := db.WALSize()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+// A -wal an earlier reader made grow takes none of the free room, though a
+// running sniffarr keeps the database open.
+func TestRunBannedAgainOnceTheLogIsLetGo(t *testing.T) {
+	ctx := context.Background()
+	path, db, s := bannedDB(t)
+	dir := filepath.Dir(path)
+	t.Setenv("SQLITE_TMPDIR", dir)
+	storeBanned(t, db, s)
+	insert := func(i int) {
+		_, _, err := s.Insert(ctx, store.Torrent{Hash: store.Hash{2, byte(i), byte(i >> 8)}, Name: fmt.Sprintf("Heat.%d.1995", i), Size: 1,
+			Discovery: store.Sample, SeenAt: time.Now()})
+		require.NoError(t, err)
+	}
+	for i := range 2000 {
+		insert(i)
+	}
+	require.NoError(t, s.EmptyLog(ctx))
+	used := func() (n int64) {
+		files, err := filepath.Glob(dir + "/*")
+		require.NoError(t, err)
+		for _, f := range files {
+			fi, err := os.Stat(f)
+			require.NoError(t, err)
+			n += fi.Size()
+		}
+		return n
+	}
+	beside, temp, err := s.ClearNeed(ctx)
+	require.NoError(t, err)
+	disk := used() + (beside+temp)*11/10
+	remove := func() error {
+		cfg, err := load([]string{"-remove-banned"}, env("SNIFFARR_DB", path), io.Discard)
+		require.NoError(t, err)
+		cfg.banned.free = func(string) (int64, error) { return disk - used(), nil }
+		return run(ctx, cfg, slog.New(slog.DiscardHandler))
+	}
+
+	release := hold(t, db)
+	for disk-used() >= beside+temp {
+		_, err = db.W.ExecContext(ctx, "UPDATE torrent_releases SET last_seen = last_seen + 1")
+		require.NoError(t, err)
+	}
+	require.ErrorIs(t, remove(), store.ErrLogHeld)
+
+	release()
+	for i := range 20 {
+		insert(2000 + i)
+	}
+	require.NoError(t, remove())
+}
+
+// A reader that comes once the removal has begun stops it while there is room
+// left to empty the -wal, so that a run after it finishes.
+func TestRunBannedLogGrows(t *testing.T) {
+	path, db, s := bannedDB(t)
+	t.Setenv("SQLITE_TMPDIR", filepath.Dir(path))
+	storeBanned(t, db, s)
+	require.NoError(t, s.EmptyLog(context.Background()))
+	for _, tt := range []struct {
+		name string
+		// short is the first time the free room is short, of the three it is
+		// asked: at the start, before the one delete and before clearing.
+		short int
+		want  string
+		gone  bool
+	}{
+		{"deleting", 2, "run -remove-banned again to finish: too little free room left", false},
+		{"clearing", 3, "run -remove-banned again: not enough free room", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := load([]string{"-remove-banned"}, env("SNIFFARR_DB", path), io.Discard)
+			require.NoError(t, err)
+			release := func() {}
+			asked := 0
+			cfg.banned.free = func(string) (int64, error) {
+				asked++
+				if asked == 2 {
+					release = hold(t, db)
+				}
+				if asked < tt.short {
+					return 1 << 40, nil
+				}
+				return 1, nil
+			}
+			var log bytes.Buffer
+			err = run(context.Background(), cfg, slog.New(slog.NewTextHandler(&log, nil)))
+			release()
+			require.ErrorContains(t, err, tt.want)
+			require.ErrorContains(t, err, "-wal")
+			require.Equal(t, tt.gone, strings.Contains(log.String(), `msg="removed from the database" torrents=1`), log.String())
+		})
+	}
+	log, err := runWith(t, "-remove-banned", path, "")
+	require.NoError(t, err)
+	require.Contains(t, log, "tombstones=0")
+}
+
+// The directory is the one SQLite picks for the copy a VACUUM writes.
+func TestSQLiteTempDir(t *testing.T) {
+	named, other := t.TempDir(), t.TempDir()
+	t.Setenv("SQLITE_TMPDIR", named)
+	t.Setenv("TMPDIR", other)
+	require.Equal(t, named, sqliteTempDir())
+	t.Setenv("SQLITE_TMPDIR", filepath.Join(named, "absent"))
+	require.Equal(t, other, sqliteTempDir())
+}
+
+// A query the rule refuses is counted and removed as a number of its own.
+func TestRunBannedSearches(t *testing.T) {
+	ctx := context.Background()
+	path, _, s := bannedDB(t)
+	query := strings.ToLower(rulestest.BannedName())
+	_, err := s.RecordSearch(ctx, store.TypeMovie, query, nil, time.Now())
+	require.NoError(t, err)
+
+	for _, tt := range []struct{ flag, want string }{
+		{"-count-banned", `msg="banned in the database" torrents=0 releases=0 listings=0 events=0 journal=0 searches=1 matches=0`},
+		{"-remove-banned", `msg="removed from the database" torrents=0 releases=0 listings=0 events=0 journal=0 searches=1 matches=0`},
+		{"-count-banned", `searches=0 matches=0`},
+	} {
+		log, err := runWith(t, tt.flag, path, "")
+		require.NoError(t, err)
+		require.Contains(t, log, tt.want)
+		require.NotContains(t, strings.ToLower(log), query)
 	}
 }

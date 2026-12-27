@@ -106,7 +106,7 @@ func load(args []string, lookup func(string) (string, bool), output io.Writer) (
 	fs.BoolVar(&c.on.fetch, "fetch", false, "take fetch tasks from the ingest API and return their metadata")
 	fs.BoolVar(&c.waitAPI, "wait-api", false, "wait until the API at SNIFFARR_URL serves this release, then exit; alone, without the components")
 	fs.BoolVar(&c.banned.count, "count-banned", false, "count what the database at SNIFFARR_DB and the seed directory at -probe-dir, either or both, hold of torrents whose names advertise child sexual abuse material, then exit; alone, without the components; reads only")
-	fs.BoolVar(&c.banned.remove, "remove-banned", false, "delete what -count-banned counts, at once and for good, then exit; alone, without the components")
+	fs.BoolVar(&c.banned.remove, "remove-banned", false, "delete what -count-banned counts, at once and for good, and clear it from the database file, then exit; alone, without the components")
 	fs.BoolVar(&c.probe, "probe", false, "probe stored releases for their tracks: -api queues probes, -fetch takes them and seeds; off, no component probes")
 	fs.IntVar(&c.dht.Network.Port, "port", sniffer.DefaultPort, "TCP and UDP port for peers and the DHT; 0 picks a free one")
 	var portOffset int
@@ -125,7 +125,7 @@ func load(args []string, lookup func(string) (string, bool), output io.Writer) (
 	fs.StringVar(&probeDir, "probe-dir", "", "directory where -fetch keeps the pieces it probes and seeds; empty is a fresh temporary directory, removed at stop")
 	fs.IntVar(&probers, "probers", probers, "probes at once")
 	fs.DurationVar(&probeTimeout, "probe-timeout", probeTimeout, "how long one probe may take, from looking for peers to the tracks")
-	fs.Var(&seedMaxSize, "seed-max-size", "piece data kept for seeding, such as 200GiB; the oldest torrents go first beyond it")
+	fs.Var(&seedMaxSize, "seed-max-size", "piece data kept for seeding, such as 200GiB; beyond it refused torrents go first, then the oldest")
 	fs.DurationVar(&seedMaxAge, "seed-max-age", seedMaxAge, "how long a probed torrent is seeded at most")
 	fs.DurationVar(&seedIdle, "seed-idle", seedIdle, "how long a probed torrent no connected peer needs is seeded without uploading")
 	fs.StringVar(&c.pprof, "pprof", "", "address to serve the Go runtime's profiles on, under /debug/pprof/, such as 127.0.0.1:6060; empty serves none")

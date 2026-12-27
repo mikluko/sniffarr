@@ -3,7 +3,8 @@
 sniffarr rejects a torrent whose name or a file path advertises child sexual
 abuse material, as [banned](components.md#banned-torrents). This guide counts
 what a database and a seed directory still hold of such torrents, stored
-before the rule or before a change of it, and deletes it.
+before the rule or before a change of it, and of the searches and titles the
+rule matches, deletes it, and clears what it deleted from the database file.
 
 ## What an upgrade leaves
 
@@ -11,29 +12,35 @@ The rule deletes nothing that is already stored:
 
 - A stored release stays searchable, and one that is not classified yet can
   still be sent to the classifier. It is not handed to a prober.
-- A seed is not opened again, so nothing of it is uploaded. Its info and data
-  stay in the seed directory; a restart deletes them once the seed is past
-  its ratio, `-seed-max-age` or `-seed-max-size`.
+- A banned seed is not opened again, so nothing of it is uploaded. Its info and
+  data stay in the seed directory until the seed is past its ratio,
+  `-seed-max-age` or `-seed-max-size`, when a restart or the running fetcher
+  deletes them.
 - A stored release or a seed with too much text to be judged, `toolong`, is
   treated the same, but its name and file paths do not make it banned: they
   are neither counted nor removed below.
+- A search query the rule matches stays where it was recorded: with a TMDB
+  search, and in the journal of each release the search returned.
 
 ## Count
 
 Counting only reads, and neither command needs anything stopped. Both log
-counts, never a name.
+counts, never a name or a query.
 
 In the pods of the [Helm chart](helm.md), here installed as `sniffarr`, count
-in the database, then in the seed directory of each probe pod:
+in the database, then in the seed directory of every probe pod:
 
 ```shell
 kubectl exec sniffarr-api-0 -c api -- /proc/1/exe -count-banned
-kubectl exec sniffarr-probe-0 -c probe -- /proc/1/exe -count-banned -probe-dir /seeds
+for pod in $(kubectl get pods -l app.kubernetes.io/instance=sniffarr,app.kubernetes.io/component=probe -o name); do
+  kubectl exec "$pod" -c probe -- /proc/1/exe -count-banned -probe-dir /seeds
+done
 ```
 
 `/proc/1/exe` is the binary the container runs: the image has no `sniffarr` on
-its `PATH`. With `single.enabled` one pod holds both; without probes, leave out
-`-probe-dir /seeds`:
+its `PATH`. Without `probe.enabled` there is no probe pod, and the first
+command counts everything. With `single.enabled` one pod holds both; without
+probes, leave out `-probe-dir /seeds`:
 
 ```shell
 kubectl exec deployment/sniffarr -c sniffarr -- /proc/1/exe -count-banned -probe-dir /seeds
@@ -45,14 +52,20 @@ In the container of the [Compose guide](install/compose.md):
 docker compose exec sniffarr /proc/1/exe -count-banned
 ```
 
-With the [systemd service](install/systemd.md):
+With a container per component, the database is the `api` service's:
+
+```shell
+docker compose exec api /proc/1/exe -count-banned
+```
+
+With the [systemd service](install/systemd.md), or a service per component:
 
 ```shell
 sudo SNIFFARR_DB=/var/lib/sniffarr/sniffarr.db sniffarr -count-banned
 ```
 
-In these two, add the `-probe-dir` the process runs with, if it has one, to
-count in its seed directory too.
+With Compose or systemd, add the `-probe-dir` the process runs with, if it has
+one, to count in its seed directory too.
 
 The line `banned in the database` counts:
 
@@ -62,7 +75,9 @@ The line `banned in the database` counts:
 | `releases`   | their stored releases                                                            |
 | `listings`   | their Torznab listings                                                           |
 | `events`     | their Radarr and Sonarr events, and those with a banned title and no infohash    |
-| `journal`    | their journal entries                                                            |
+| `journal`    | their journal entries, and those of other releases with a banned search query    |
+| `searches`   | recorded TMDB searches with a banned query                                       |
+| `matches`    | TMDB matches of a banned title that no release has                               |
 | `probed`     | those a prober was given                                                         |
 | `downloaded` | those a prober downloaded pieces of, and so seeded                               |
 
@@ -77,33 +92,123 @@ kept there.
 Removal starts at once, asks nothing and cannot be undone. Note `probed` and
 `downloaded` first: the journal that tells them goes too.
 
+The rule also matches some ordinary names, and removal cannot tell them apart:
+such a release goes with its journal, listings, probe results and seed. A
+corrected rule lets the torrent be fetched again, and brings none of those
+back.
+
+Before you begin:
+
+- Have [free room](#free-room-it-needs) for a second and a third copy of the
+  database. Without it `-remove-banned` deletes nothing.
+- Stop Litestream (`api.litestream.enabled`), if it replicates the database.
+  While it or another reader holds the `-wal`, `-remove-banned` deletes nothing.
+- sniffarr can keep running, and its searches keep answering. It cannot write
+  while the database is [cleared](#what-clearing-does-to-a-running-sniffarr),
+  which takes the longer the larger the database: minutes, for some
+  gigabytes.
+- The command first reads every stored release, which takes longer than the
+  rest. Run it where the session stays open that long.
+
+In the pods of the Helm chart, the database first, then the seed directory of
+every probe pod:
+
 ```shell
 kubectl exec sniffarr-api-0 -c api -- /proc/1/exe -remove-banned
-kubectl exec sniffarr-probe-0 -c probe -- /proc/1/exe -remove-banned -probe-dir /seeds
+for pod in $(kubectl get pods -l app.kubernetes.io/instance=sniffarr,app.kubernetes.io/component=probe -o name); do
+  kubectl exec "$pod" -c probe -- /proc/1/exe -remove-banned -probe-dir /seeds
+done
 ```
 
 Elsewhere, give `-remove-banned` in place of `-count-banned` in the command
 above. It deletes for good:
 
-- from the database, each release counted, with its files, its tracks and the
-  outcome of its probe; the listings, the Radarr and Sonarr events and the
-  whole journal of its infohash; and the TMDB match of its title when no other
+- from the database, for each infohash counted in `torrents`, whether or not a
+  release of it is stored: its listings, its Radarr and Sonarr events and its
+  whole journal
+- from the database, each stored release counted, with its files, its tracks
+  and the outcome of its probe, and the TMDB match of its title when no other
   release has that title
+- from the database, each event with a banned title and no infohash
+- from the database, each recorded TMDB search with a banned query, each
+  journal entry with such a search query, whatever its release, and each TMDB
+  match of a banned title that no release has
 - from the seed directory, the info and the data of each torrent counted
 
 The database keeps the infohashes, without a name, and this version of the
-rule fetches none of them again. A run on a seed directory alone keeps none.
+rule fetches none of them again. A run on a seed directory alone keeps none. It
+keeps too the works TMDB answered a deleted search with, whose titles are
+TMDB's.
 
-It logs what it is about to delete, then what it deleted, also when an error
-stops it partway; run it again to delete the rest. Given both a database and a
-seed directory, it deletes from the database first, and from the seed
-directory only when that succeeded.
+After deleting from a database, `-remove-banned` clears the deleted names and
+queries from its files. They are otherwise left in pages SQLite has freed, and
+in the full-text index of releases, which keeps a deleted release's words. It
+optimizes the index, rewrites the file with `VACUUM` and empties the `-wal`.
 
-Copies of the deleted names remain in backups of the database, a Litestream
-replica among them, and in the database file itself until SQLite reuses the
-space or a `VACUUM` rewrites the file.
+Backups of the database, a Litestream replica among them, still hold the
+deleted names and queries.
 
-Count again to check: every count is `0`.
+## Check the removal
+
+The command logs counts, and never a name or a query:
+
+| Line                                          | Says                                                                  |
+| --------------------------------------------- | --------------------------------------------------------------------- |
+| `free room needed to clear the deleted names` | `need_bytes` and `free_bytes` by file system; clearing asks again     |
+| `to be removed from the database, …`          | what it is about to delete                                            |
+| `removed from the database`                   | what it deleted, also when an error stopped it partway                |
+| `tombstones left in the full-text index`      | `tombstones`, the pages of the index that still mark deleted releases |
+
+The removal is done when the command succeeds with `tombstones=0`, and
+`-count-banned` then counts `0` everywhere. `tombstones` above `0` means
+releases were deleted while it ran, as by retention. sniffarr records the
+queries it is asked whatever the rule says, so `searches` and `journal` count
+above `0` again once such a query is asked.
+
+On any error, or if the command was cut short, run it again: it deletes what is
+left, and clears the database also when nothing is left to delete. Given both a
+database and a seed directory, it deletes from the seed directory only when the
+database's part succeeded.
+
+`the -wal still holds old pages` means a reader of the database kept the
+`-wal`: after `nothing deleted` nothing was, and else the `-wal` has deleted
+names in it. Run `-remove-banned` again. If the error comes back, stop the
+reader first: Litestream keeps the `-wal` for as long as it replicates.
+
+`too little free room left` can come of a reader too, one that began after the
+command did: the `-wal` grows for as long as it reads. The command stops before
+the `-wal` fills the disk, and running it again once the reader has stopped
+finishes the removal. If something else filled the disk, make room first.
+
+## Free room it needs
+
+`-remove-banned` empties the `-wal`, measures the database and logs what it
+needs before it deletes anything. It is about:
+
+- beside the database: the database's size and the size of its full-text index
+- in SQLite's temporary directory: the database's size
+
+Where both directories are on one file system, that file system needs the sum.
+
+SQLite's temporary directory is the first of `$SQLITE_TMPDIR`, `$TMPDIR`,
+`/var/tmp`, `/usr/tmp` and `/tmp` that is a directory the process can write,
+and else its working directory. In the Helm chart it is `/tmp`, an `emptyDir`
+on the pod's node. In the container of the Compose guide it is the working
+directory, in the container's own layer.
+
+## What clearing does to a running sniffarr
+
+Writes wait while the database is cleared, and one that waits too long fails.
+What the sniffers and fetchers send is kept or done again:
+
+- Sightings are still taken in, and wait in the API's stream, for up to 24
+  hours, until they can be stored.
+- Peer sketches and upload reports that fail are sent again.
+- A fetch or a probe whose result cannot be stored is handed out again, and
+  done again. A fetcher's stream ends with the first such fetch, and the other
+  orders it held are handed out again too.
+
+A request that writes, from the web UI or from Radarr or Sonarr, can fail.
 
 ## Roll back to 0.48.1
 

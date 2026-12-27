@@ -112,8 +112,8 @@ func TestBannedKeywords(t *testing.T) {
 		}
 		require.False(t, IsBanned("Holiday qz"+s+" 2020"), "keyword %d inside a word", m.keyword)
 		files := []File{{"Holiday/clip " + s + ".mkv", gib}}
-		require.Equal(t, Banned, Check("Holiday 2020", gib, files, nil), "keyword %d in a path", m.keyword)
-		require.Equal(t, Banned, Check("Holiday "+s, gib, nil, nil), "keyword %d without files", m.keyword)
+		require.Equal(t, Banned, Judge("Holiday 2020", files).Check(gib, nil), "keyword %d in a path", m.keyword)
+		require.Equal(t, Banned, Judge("Holiday "+s, nil).Check(gib, nil), "keyword %d without files", m.keyword)
 	}
 }
 

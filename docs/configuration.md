@@ -15,7 +15,7 @@ the same to each.
 | `-probe`             | off     | Probe stored releases for their tracks: `-api` orders probes, `-fetch` takes them; see [Probes](probes.md)          |
 | `-wait-api`          | off     | Poll `SNIFFARR_URL` every 2s and exit once its `Server` header names this binary's version; runs alone, without the flags above |
 | `-count-banned`      | off     | Count what `SNIFFARR_DB`, `-probe-dir` or both hold of [banned torrents](banned.md), then exit; reads only, runs alone, without the flags above |
-| `-remove-banned`     | off     | Delete what `-count-banned` counts, [at once and for good](banned.md#remove), then exit; runs alone, without the flags above |
+| `-remove-banned`     | off     | Delete what `-count-banned` counts, [at once and for good](banned.md#remove), clear it from the database file, then exit; runs alone, without the flags above |
 | `-log-level`         | `info`  | Level to log at: `debug`, `info`, `warn` or `error`                                                                 |
 | `SNIFFARR_LOG_LEVEL` |         | The level when `-log-level` is not given; the flag wins when both are set                                           |
 | `-pprof`             |         | Address to serve the Go runtime's profiles on, under `/debug/pprof/`, such as `127.0.0.1:6060`; empty serves none   |
@@ -135,7 +135,7 @@ upper case.
 | `-probe-dir`     |         | Directory of the pieces `-fetch` probes and seeds; empty is a fresh temporary directory, removed at stop; it needs `-fetch`, but for `-count-banned` and `-remove-banned` |
 | `-probers`       | `4`     | Probes at once                                         |
 | `-probe-timeout` | `10m`   | How long one probe may take, from looking for peers to the tracks |
-| `-seed-max-size` | `200GiB` | Piece data kept for seeding, units as `SNIFFARR_PROBE_MAX_BYTES`; the oldest torrents go first beyond it |
+| `-seed-max-size` | `200GiB` | Piece data kept for seeding, units as `SNIFFARR_PROBE_MAX_BYTES`; beyond it refused torrents go first, then the oldest |
 | `-seed-max-age`  | `168h`  | How long a probed torrent is seeded at most            |
 | `-seed-idle`     | `15m`   | How long a probed torrent no connected peer needs is seeded without uploading |
 

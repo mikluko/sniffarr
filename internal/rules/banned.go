@@ -81,13 +81,12 @@ var lookalikes = map[rune]string{
 // bannedShort tell the two apart.
 var roughly, bannedLong, bannedShort = bannedPatterns(BannedKeywords)
 
-// bannedPatterns are of the keywords, each in the plural or not. rough matches
-// one that no letter stands before. long matches one longer than shortMatch, or
-// several glued together, that no letter is glued to and that cuts no number in
-// two: a single search, so its time grows in step with the name's length, which
-// a search anew from each match would not. short captures one of the others, for
-// standsAlone to judge; what it matches is too brief for such searches to add
-// up.
+// bannedPatterns returns the patterns of the keywords, each in the plural or
+// not. A name rough does not match, neither of the others does. A match of
+// long counts as it is, one short captures only once standsAlone accepts it.
+// short may be searched anew from each match, what it matches being too brief
+// for that to add up; long has to stay one search, so that its time grows in
+// step with the name's length.
 func bannedPatterns(keywords []string) (rough, long, short *regexp.Regexp) {
 	syntax := []string{"*", `[\p{L}\p{N}]*`, "#", `\d`}
 	for r := 'a'; r <= 'z'; r++ {
