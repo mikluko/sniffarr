@@ -2,9 +2,11 @@
 // torrents discovered on the DHT. Its components are switched on by flags:
 // -api serves the store, -ui the web UI, -sniff walks the DHT and -fetch
 // fetches metadata; the clients reach an API in the same process over
-// memconn and one elsewhere at SNIFFARR_URL. -wait-api, alone, exits once the
-// API at SNIFFARR_URL serves this release. It runs until SIGINT or SIGTERM
-// and is configured by flags and environment variables; see the README.
+// memconn and one elsewhere at SNIFFARR_URL. It runs until SIGINT or SIGTERM
+// and is configured by flags and environment variables; see the README. Alone,
+// -wait-api exits once the API at SNIFFARR_URL serves this release, and
+// -count-banned and -remove-banned count or delete what is stored and seeded
+// of torrents whose names advertise child sexual abuse material.
 package main
 
 import (
@@ -76,6 +78,9 @@ func startTimeout(on components) time.Duration {
 func run(ctx context.Context, cfg config, log *slog.Logger) error {
 	build := version.Get()
 	log.Info("sniffarr", "version", build.Version, "commit", build.Commit, "built", build.Built)
+	if cfg.banned.count || cfg.banned.remove {
+		return runBanned(ctx, cfg.banned, log)
+	}
 	if cfg.waitAPI {
 		return waitapi.Run(ctx, &http.Client{Timeout: waitapi.Interval}, cfg.client.URL, build.Server("sniffarr"), waitapi.Interval, log)
 	}

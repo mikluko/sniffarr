@@ -135,7 +135,8 @@ const probeDue = `p.outcome = '` + ProbeFailed + `' AND p.retry_at <= ? AND ` + 
 // with peers that a probe can read whose probe is neither done nor out of
 // failures without its peers growing, a failed one due once its backoff is
 // out, and journals each at the time as wanted by the search w, unless a
-// search was journaled on it within the last day.
+// search was journaled on it within the last day. Releases Admit refuses are
+// neither returned nor journaled.
 func (s *Store) WantProbe(ctx context.Context, hashes []Hash, w ProbeWant, at time.Time) ([]ProbeOrder, error) {
 	if len(hashes) == 0 {
 		return nil, nil
@@ -165,6 +166,15 @@ func (s *Store) WantProbe(ctx context.Context, hashes []Hash, w ProbeWant, at ti
 		if err != nil {
 			return err
 		}
+		wanted := make([]Hash, len(out))
+		for i, o := range out {
+			wanted[i] = o.Hash
+		}
+		admitted, err := admit(ctx, tx, wanted, at)
+		if err != nil {
+			return err
+		}
+		out = slices.DeleteFunc(out, func(o ProbeOrder) bool { return !slices.Contains(admitted, o.Hash) })
 		return journalWanted(ctx, tx, out, w, at)
 	})
 	return out, err
@@ -192,6 +202,7 @@ func journalWanted(ctx context.Context, tx *sql.Tx, orders []ProbeOrder, w Probe
 // RequestProbe journals, at the time, a probe requested on each stored
 // release of the hashes a probe can read, whatever its last probe and
 // backoff, and returns those releases and how many of the hashes are stored.
+// Releases Admit refuses are not returned.
 func (s *Store) RequestProbe(ctx context.Context, hashes []Hash, at time.Time) (readable []Hash, stored int, err error) {
 	if len(hashes) == 0 {
 		return nil, 0, nil
@@ -206,6 +217,9 @@ func (s *Store) RequestProbe(ctx context.Context, hashes []Hash, at time.Time) (
 		}
 		if readable, err = hashesOf(tx.QueryContext(ctx, `SELECT t.infohash FROM torrent_releases t WHERE t.infohash IN (`+placeholders(len(hashes))+`) AND `+probeReadable,
 			append(args, probeArgs()...)...)); err != nil {
+			return err
+		}
+		if readable, err = admit(ctx, tx, readable, at); err != nil {
 			return err
 		}
 		return journalEach(ctx, tx, readable, len(readable), at, JournalProbeWanted, "request", nil)
@@ -269,8 +283,18 @@ func probeLeaseOutcome(priority, attempts int) string {
 
 // BackgroundProbes returns up to n stored releases with peers that a probe
 // can read, due a probe at now: those never probed, the most peers over 7
-// days first, then those due again, likewise.
+// days first, then those due again, likewise; those Admit refuses at now are
+// left out.
 func (s *Store) BackgroundProbes(ctx context.Context, n int, now time.Time) ([]Hash, error) {
+	due, err := s.dueProbes(ctx, n, now)
+	if err != nil || len(due) == 0 {
+		return nil, err
+	}
+	return s.Admit(ctx, due, now)
+}
+
+// dueProbes is BackgroundProbes before Admit.
+func (s *Store) dueProbes(ctx context.Context, n int, now time.Time) ([]Hash, error) {
 	out, err := hashesOf(s.r.QueryContext(ctx, backgroundProbeQuery, append(probeArgs(), n)...))
 	if err != nil || len(out) >= n {
 		return out, err
@@ -296,9 +320,11 @@ func probeCond(state string) string {
 	return `t.peers_week > 0 AND (` + state + `) AND ` + probeReadable
 }
 
-// probeReadable selects releases t a probe can read: a movie or a series
-// with a stored file of a format a probe reads. Its arguments are probeArgs.
-const probeReadable = `t.kind IN ('movie', 'series')
+// probeReadable selects releases t a probe can read: a movie or a series,
+// not rejected, with a stored file of a format a probe reads. Its arguments
+// are probeArgs.
+var probeReadable = `t.kind IN ('movie', 'series')
+	AND NOT ` + isRejected("t.infohash") + `
 	AND EXISTS (SELECT 1 FROM torrent_files f WHERE f.torrent_id = t.id AND (f.path LIKE ? OR f.path LIKE ? OR f.path LIKE ? OR f.path LIKE ? OR f.path LIKE ?))`
 
 // probeArgs are the arguments probeCond takes after those of its state.

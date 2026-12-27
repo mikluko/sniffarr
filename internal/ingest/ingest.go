@@ -228,7 +228,8 @@ func (s *Service) keep(ctx context.Context, o *orders.Order, t *sniffarrv1.Torre
 		files = []rules.File{{Path: t.GetName(), Size: t.GetSize()}}
 	}
 	now := s.now()
-	if reason := rules.Check(t.GetName(), t.GetSize(), files, s.Scripts); reason != rules.Accept {
+	judged := rules.Judge(t.GetName(), files)
+	if reason := judged.Check(t.GetSize(), s.Scripts); reason != rules.Accept {
 		rejected, err := s.Store.Reject(ctx, h, reason, t.GetName(), t.GetSize(), now)
 		if err != nil {
 			return s.internal(ctx, "reject", err)
@@ -243,6 +244,7 @@ func (s *Service) keep(ctx context.Context, o *orders.Order, t *sniffarrv1.Torre
 		Name:      t.GetName(),
 		Size:      t.GetSize(),
 		Files:     files,
+		Judged:    judged,
 		Discovery: cmp.Or(o.Discovery, store.DiscoveryOf(o.Priority)),
 		SeenAt:    now,
 		QueuedAt:  o.QueuedAt,

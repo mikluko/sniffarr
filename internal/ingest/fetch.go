@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect"
@@ -124,6 +125,7 @@ func (s *Service) hand(ctx context.Context, stream *connect.BidiStream[sniffarrv
 	if err != nil {
 		s.Log.ErrorContext(ctx, "take orders", "err", err)
 	}
+	taken = s.dropRejected(ctx, taken)
 	if err := s.journalLeases(ctx, taken); err != nil {
 		s.Log.ErrorContext(ctx, "journal leases", "err", err)
 	}
@@ -133,6 +135,37 @@ func (s *Service) hand(ctx context.Context, stream *connect.BidiStream[sniffarrv
 		}
 	}
 	return len(taken), nil
+}
+
+// dropRejected acknowledges the fetch orders of taken whose hash was
+// rejected since they were queued, and returns the others. A failure is
+// logged, and Insert still stores no rejected hash.
+func (s *Service) dropRejected(ctx context.Context, taken []*orders.Order) []*orders.Order {
+	var hashes []store.Hash
+	for _, o := range taken {
+		if o.Kind == store.TaskFetch {
+			hashes = append(hashes, o.Hash)
+		}
+	}
+	if len(hashes) == 0 {
+		return taken
+	}
+	held, err := s.Store.Screen(ctx, hashes, s.now())
+	if err != nil {
+		s.Log.ErrorContext(ctx, "screen orders", "err", err)
+		return taken
+	}
+	return slices.DeleteFunc(taken, func(o *orders.Order) bool {
+		if o.Kind != store.TaskFetch || !held[o.Hash].Rejected {
+			return false
+		}
+		if done := s.Fetches.Done(o.Kind, o.Hash); done != nil {
+			if err := s.Fetches.Ack(ctx, done); err != nil {
+				s.Log.ErrorContext(ctx, "ack rejected", "err", err)
+			}
+		}
+		return true
+	})
 }
 
 // journalLeases journals the first hand-out of each fetch order of taken.

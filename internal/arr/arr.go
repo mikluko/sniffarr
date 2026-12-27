@@ -57,8 +57,8 @@ const (
 	Matched = "matched"
 	// Queued is a new event whose infohash was queued to be fetched.
 	Queued = "queued"
-	// Unknown is a new event that neither matched nor queued: it has no
-	// infohash, no work, or its torrent is rejected.
+	// Unknown is an event that neither matched nor queued: a new one without
+	// an infohash or a work, or of a rejected torrent, or one refused.
 	Unknown = "unknown"
 	// Duplicate is an event recorded before.
 	Duplicate = "duplicate"
@@ -161,6 +161,8 @@ func (r *Recorder) Record(ctx context.Context, source string, e Event) (string, 
 // it is rejected, and returns the event's outcome.
 func (r *Recorder) effect(ctx context.Context, rec store.ArrRecorded, h *store.Hash) (string, error) {
 	switch {
+	case rec.Refused:
+		return Unknown, nil
 	case !rec.New:
 		return Duplicate, nil
 	case h == nil:

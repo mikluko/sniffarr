@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"time"
+
+	"sarak.sh/mikluko/sniffarr/internal/rules"
 )
 
 // Listing is a release a Torznab source listed.
@@ -32,17 +34,25 @@ type Listing struct {
 // ListingRecorded is what RecordListing did with a listing.
 type ListingRecorded struct {
 	// New reports whether the source's listing of the hash was not recorded
-	// before.
+	// before, or for a refused one, whether the hash was not rejected before.
 	New bool
+	// Refused reports whether rules.Judge does not accept the title.
+	Refused bool
 	// Stored reports whether the listing's torrent is stored.
 	Stored bool
 }
 
 // RecordListing records the listing once per source and hash at now; a
 // later listing of the same replaces what the source tells of the release
-// and when it last listed it, keeping when it was first recorded.
+// and when it last listed it, keeping when it was first recorded. Of a listing
+// whose title rules.Judge does not accept it records nothing, and rejects the
+// hash: a banned one as Refuse does, one rules.TooLong unless it is stored.
 func (s *Store) RecordListing(ctx context.Context, l Listing, now time.Time) (ListingRecorded, error) {
 	var rec ListingRecorded
+	if reason := rules.Judge(l.Title, nil).Reason(); reason != rules.Accept {
+		first, err := s.rejectTitled(ctx, l.Hash, reason, now)
+		return ListingRecorded{New: first, Refused: true}, err
+	}
 	categories, err := json.Marshal(l.Categories)
 	if err != nil {
 		return rec, err

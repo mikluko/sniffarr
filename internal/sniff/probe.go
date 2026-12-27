@@ -21,6 +21,7 @@ import (
 	sniffarrv1 "sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1"
 	"sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1/sniffarrv1connect"
 	"sarak.sh/mikluko/sniffarr/internal/container"
+	"sarak.sh/mikluko/sniffarr/internal/rules"
 )
 
 const (
@@ -33,6 +34,10 @@ const (
 // torrent's tracks: it has no file of a format container reads, or the
 // track list is out of reach.
 var ErrTracksUnknown = errors.New("tracks unknown")
+
+// ErrRefused is returned by a ProbeSource for a torrent that is rules.Banned;
+// it asks for none of its pieces.
+var ErrRefused = errors.New("refused")
 
 // errTooFar is returned by a pieceReader asked for data that would take it
 // past its download budget.
@@ -51,7 +56,7 @@ type Probed struct {
 
 // ProbeSource reads the tracks of a torrent's main video file, downloading
 // maxBytes of piece data at most. It fails with ErrNoPeers, ErrNoMetadata,
-// ErrTracksUnknown, or the context's error once it is done.
+// ErrTracksUnknown, ErrRefused, or the context's error once it is done.
 type ProbeSource interface {
 	Probe(ctx context.Context, h Hash, maxBytes int64) (Probed, error)
 }
@@ -245,6 +250,9 @@ func probeResult(h Hash, probed Probed, err error) (*sniffarrv1.ProbeResultReque
 		return req, "tracks"
 	case errors.Is(err, ErrNoPeers):
 		return failure(sniffarrv1.ProbeFailure_PROBE_FAILURE_NO_PEERS, "no_peers")
+	case errors.Is(err, ErrRefused):
+		req.RuleVersion = rules.BannedVersion
+		return failure(sniffarrv1.ProbeFailure_PROBE_FAILURE_REFUSED, "refused")
 	case errors.Is(err, ErrTracksUnknown):
 		return failure(sniffarrv1.ProbeFailure_PROBE_FAILURE_UNKNOWN, "unknown")
 	}

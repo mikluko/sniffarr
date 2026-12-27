@@ -14,6 +14,8 @@ the same to each.
 | `-fetch`             | off     | Take fetch tasks and return metadata                                                                                |
 | `-probe`             | off     | Probe stored releases for their tracks: `-api` orders probes, `-fetch` takes them; see [Probes](probes.md)          |
 | `-wait-api`          | off     | Poll `SNIFFARR_URL` every 2s and exit once its `Server` header names this binary's version; runs alone, without the flags above |
+| `-count-banned`      | off     | Count what `SNIFFARR_DB`, `-probe-dir` or both hold of [banned torrents](banned.md), then exit; reads only, runs alone, without the flags above |
+| `-remove-banned`     | off     | Delete what `-count-banned` counts, [at once and for good](banned.md#remove), then exit; runs alone, without the flags above |
 | `-log-level`         | `info`  | Level to log at: `debug`, `info`, `warn` or `error`                                                                 |
 | `SNIFFARR_LOG_LEVEL` |         | The level when `-log-level` is not given; the flag wins when both are set                                           |
 | `-pprof`             |         | Address to serve the Go runtime's profiles on, under `/debug/pprof/`, such as `127.0.0.1:6060`; empty serves none   |
@@ -130,7 +132,7 @@ upper case.
 | `-peer-wait`     | `8s`    | How long to look for a torrent's peers on the DHT      |
 | `-min-peers`     | `1`     | Peers needed within `-peer-wait` to fetch the metadata |
 | `-walkers`       | `16`    | `sample_infohashes` queries at once                    |
-| `-probe-dir`     |         | Directory of the pieces `-fetch` probes and seeds; empty is a fresh temporary directory, removed at stop; it needs `-fetch` |
+| `-probe-dir`     |         | Directory of the pieces `-fetch` probes and seeds; empty is a fresh temporary directory, removed at stop; it needs `-fetch`, but for `-count-banned` and `-remove-banned` |
 | `-probers`       | `4`     | Probes at once                                         |
 | `-probe-timeout` | `10m`   | How long one probe may take, from looking for peers to the tracks |
 | `-seed-max-size` | `200GiB` | Piece data kept for seeding, units as `SNIFFARR_PROBE_MAX_BYTES`; the oldest torrents go first beyond it |
@@ -139,7 +141,7 @@ upper case.
 
 `-probe-dir`, `-probers`, `-probe-timeout`, `-seed-max-size`,
 `-seed-max-age` and `-seed-idle` need `-probe`; given without it, sniffarr
-refuses to start.
+refuses to start, but for `-probe-dir` with `-count-banned` or `-remove-banned`.
 
 With `-upnp` the node asks the gateways it finds on the local network to
 forward the port it listens on, TCP and UDP. Without `-sniff` the node is

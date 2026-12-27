@@ -17,6 +17,7 @@ import (
 	"github.com/anacrolix/torrent/storage"
 
 	"sarak.sh/mikluko/sniffarr/internal/container"
+	"sarak.sh/mikluko/sniffarr/internal/rules"
 )
 
 // piecePoll is how often a probe looks whether a requested piece is done.
@@ -134,6 +135,12 @@ func (n *Network) Probe(ctx context.Context, h Hash, maxBytes int64) (Probed, er
 	files := make([]File, len(tfs))
 	for i, f := range tfs {
 		files[i] = File{Path: f.DisplayPath(), Size: f.Length()}
+	}
+	switch judge(t.Name(), files) {
+	case rules.Banned:
+		return Probed{}, ErrRefused
+	case rules.TooLong:
+		return Probed{}, fmt.Errorf("%w: names too long to be judged", ErrTracksUnknown)
 	}
 	i, ok := mainFile(files)
 	if !ok {

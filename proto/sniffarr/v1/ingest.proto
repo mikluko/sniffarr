@@ -205,6 +205,8 @@ message ProbeResultRequest {
     ProbedFile file = 3;
     ProbeFailure failure = 4;
   }
+  // The version of the prober's rule, with PROBE_FAILURE_REFUSED.
+  int32 rule_version = 5;
 }
 
 // ProbedFile is what a probe read of the file it chose.
@@ -227,8 +229,13 @@ enum ProbeFailure {
   PROBE_FAILURE_TIMEOUT = 2;
   // The torrent has no Matroska or MP4 file, the file's format is not one,
   // its track list lies beyond max_bytes of piece data or holds more than
-  // 128 tracks, or its header is malformed. A probe that ends so is not repeated.
+  // 128 tracks, or its header is malformed, or the name and the file paths are
+  // too long to be judged. A probe that ends so is not repeated.
   PROBE_FAILURE_UNKNOWN = 3;
+  // The name or a file path advertises child sexual abuse material; no piece
+  // was asked for. The server rejects the infohash when rule_version is the
+  // version of its own rule.
+  PROBE_FAILURE_REFUSED = 4;
 }
 
 message ProbeResultResponse {}

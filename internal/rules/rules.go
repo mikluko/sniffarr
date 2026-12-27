@@ -1,5 +1,5 @@
 // Package rules is the first-level filter for submitted torrents: it rejects
-// by name and file extensions what is never worth classifying.
+// by name and file extensions what is never taken in or worth classifying.
 package rules
 
 import (
@@ -19,7 +19,13 @@ const MinSize = 50 << 20
 type Reason string
 
 const (
-	Accept   Reason = ""
+	Accept Reason = ""
+	// Banned is a torrent whose name or a file path advertises child sexual
+	// abuse material; its rejection neither keeps nor logs the name.
+	Banned Reason = "banned"
+	// TooLong is a torrent whose names are too long to be judged; its
+	// rejection neither keeps nor logs the name.
+	TooLong  Reason = "toolong"
 	Adult    Reason = "adult"
 	Software Reason = "software"
 	Book     Reason = "book"
@@ -115,8 +121,18 @@ func words(alternatives string) *regexp.Regexp {
 // without files is judged as a single file named name of the given size. An
 // .iso counts as video when the torrent or file name names a DVD or Blu-ray
 // copy, and as software otherwise. Only the name is judged by scripts; nil
-// scripts are those of DefaultScripts.
+// scripts are those of DefaultScripts. The verdict of Judge goes before every
+// other reason.
 func Check(name string, size int64, files []File, scripts Scripts) Reason {
+	return Judge(name, files).Check(size, scripts)
+}
+
+// Check is the function Check of the torrent judged.
+func (j Judged) Check(size int64, scripts Scripts) Reason {
+	if j.reason != Accept {
+		return j.reason
+	}
+	name, files := j.name, j.files
 	if len(files) == 0 {
 		files = []File{{Path: name, Size: size}}
 	}

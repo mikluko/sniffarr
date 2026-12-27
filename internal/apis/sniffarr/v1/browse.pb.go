@@ -322,6 +322,10 @@ const (
 	Rejection_REJECTION_NO_MEDIA Rejection = 6
 	// A letter outside the allowed scripts in the name.
 	Rejection_REJECTION_SCRIPT Rejection = 7
+	// The name or a file path advertises child sexual abuse material.
+	Rejection_REJECTION_BANNED Rejection = 8
+	// The name and the file paths are too long to be judged.
+	Rejection_REJECTION_TOO_LONG Rejection = 9
 )
 
 // Enum value maps for Rejection.
@@ -335,6 +339,8 @@ var (
 		5: "REJECTION_SMALL",
 		6: "REJECTION_NO_MEDIA",
 		7: "REJECTION_SCRIPT",
+		8: "REJECTION_BANNED",
+		9: "REJECTION_TOO_LONG",
 	}
 	Rejection_value = map[string]int32{
 		"REJECTION_UNSPECIFIED": 0,
@@ -345,6 +351,8 @@ var (
 		"REJECTION_SMALL":       5,
 		"REJECTION_NO_MEDIA":    6,
 		"REJECTION_SCRIPT":      7,
+		"REJECTION_BANNED":      8,
+		"REJECTION_TOO_LONG":    9,
 	}
 )
 
@@ -3922,7 +3930,7 @@ const file_sniffarr_v1_browse_proto_rawDesc = "" +
 	"\x05Voice\x12\x15\n" +
 	"\x11VOICE_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fVOICE_LIKELY\x10\x01\x12\x10\n" +
-	"\fVOICE_MARKER\x10\x02*\xc0\x01\n" +
+	"\fVOICE_MARKER\x10\x02*\xee\x01\n" +
 	"\tRejection\x12\x19\n" +
 	"\x15REJECTION_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fREJECTION_ADULT\x10\x01\x12\x16\n" +
@@ -3931,7 +3939,9 @@ const file_sniffarr_v1_browse_proto_rawDesc = "" +
 	"\x10REJECTION_COURSE\x10\x04\x12\x13\n" +
 	"\x0fREJECTION_SMALL\x10\x05\x12\x16\n" +
 	"\x12REJECTION_NO_MEDIA\x10\x06\x12\x14\n" +
-	"\x10REJECTION_SCRIPT\x10\a2\xc7\a\n" +
+	"\x10REJECTION_SCRIPT\x10\a\x12\x14\n" +
+	"\x10REJECTION_BANNED\x10\b\x12\x16\n" +
+	"\x12REJECTION_TOO_LONG\x10\t2\xc7\a\n" +
 	"\rBrowseService\x12S\n" +
 	"\fSearchTitles\x12 .sniffarr.v1.SearchTitlesRequest\x1a!.sniffarr.v1.SearchTitlesResponse\x12>\n" +
 	"\x05Title\x12\x19.sniffarr.v1.TitleRequest\x1a\x1a.sniffarr.v1.TitleResponse\x12V\n" +

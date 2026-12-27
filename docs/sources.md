@@ -47,4 +47,6 @@ order is stored with discovery `torznab`, which its card shows as Torznab.
 The first listing of an infohash by each source is journaled on it as
 `listed`, with the source's name and the listing's particulars, and what it
 came to: `stored` already, `queued`, or `rejected` already; a listing again
-is not.
+is not. A listing with a title that is
+[banned, or too long to be judged](components.md#banned-torrents), is rejected
+and neither recorded nor journaled.

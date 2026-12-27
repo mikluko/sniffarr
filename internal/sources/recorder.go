@@ -25,7 +25,8 @@ const (
 	Queued = "queued"
 	// Rejected is a new listing whose torrent is rejected, so not queued.
 	Rejected = "rejected"
-	// Duplicate is a listing recorded before.
+	// Duplicate is a listing recorded before, or a refused one of an infohash
+	// rejected before.
 	Duplicate = "duplicate"
 )
 
@@ -59,11 +60,12 @@ func (r *Recorder) now() time.Time {
 	return time.Now()
 }
 
-// Record records the listing and returns its outcome. The infohash of a new
-// listing whose torrent is neither stored nor rejected is queued under
-// store.Torznab. The outcome of a new listing is journaled once it is
-// recorded, in a transaction of its own; a failure to journal it is logged,
-// not returned.
+// Record records the listing as store.RecordListing does and returns its
+// outcome: of a refused one Rejected the first time and Duplicate after. The
+// infohash of a new listing whose torrent is neither stored nor rejected is
+// queued under store.Torznab. The outcome of a new listing, unless it was
+// refused, is journaled once it is recorded, in a transaction of its own; a
+// failure to journal it is logged, not returned.
 func (r *Recorder) Record(ctx context.Context, l store.Listing) (string, error) {
 	r.init()
 	now := r.now()
@@ -75,7 +77,7 @@ func (r *Recorder) Record(ctx context.Context, l store.Listing) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if rec.New {
+	if rec.New && !rec.Refused {
 		if err := r.Store.JournalListed(ctx, l.Hash, now, outcome, store.Detail("source", l.Source, "title", l.Title, "url", l.Comments,
 			"categories", l.Categories, "size", l.Size, "published_at", l.PublishedAt, "imdb", l.IMDb, "tmdb_id", l.TMDBID, "tvdb_id", l.TVDBID)); err != nil {
 			r.Log.ErrorContext(ctx, "journal listing", "source", l.Source, "infohash", hex.EncodeToString(l.Hash[:]), "err", err)
@@ -90,6 +92,8 @@ func (r *Recorder) effect(ctx context.Context, rec store.ListingRecorded, h stor
 	switch {
 	case !rec.New:
 		return Duplicate, nil
+	case rec.Refused:
+		return Rejected, nil
 	case rec.Stored:
 		return Stored, nil
 	}

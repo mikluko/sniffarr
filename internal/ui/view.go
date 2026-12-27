@@ -23,7 +23,7 @@ var (
 	Sources     = []string{"disc", "remux", "rip", "web", "other"}
 	Layers      = []string{"rules", "title_repeat", "classifier"}
 	VoiceModes  = []string{"any", "p50", "explicit"}
-	DropReasons = []string{"adult", "software", "book", "course", "script", "filetype", "size"}
+	DropReasons = []string{"adult", "software", "book", "course", "script", "filetype", "size", "banned", "toolong"}
 	// VoiceBands are the rows of the dubbing table on the data page, in order.
 	VoiceBands = []string{"explicit", "likely", "unlikely", "unscored"}
 	// TopKinds are the kinds of titles: tabs of the top, filter of the titles tab.

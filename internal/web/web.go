@@ -239,7 +239,8 @@ var (
 		sniffarrv1.Quality_QUALITY_720P: "720p", sniffarrv1.Quality_QUALITY_SD: "sd"}
 	drops = map[sniffarrv1.Rejection]string{sniffarrv1.Rejection_REJECTION_ADULT: "adult", sniffarrv1.Rejection_REJECTION_SOFTWARE: "software",
 		sniffarrv1.Rejection_REJECTION_BOOK: "book", sniffarrv1.Rejection_REJECTION_COURSE: "course", sniffarrv1.Rejection_REJECTION_SCRIPT: "script",
-		sniffarrv1.Rejection_REJECTION_NO_MEDIA: "filetype", sniffarrv1.Rejection_REJECTION_SMALL: "size"}
+		sniffarrv1.Rejection_REJECTION_NO_MEDIA: "filetype", sniffarrv1.Rejection_REJECTION_SMALL: "size",
+		sniffarrv1.Rejection_REJECTION_BANNED: "banned", sniffarrv1.Rejection_REJECTION_TOO_LONG: "toolong"}
 	discoveries = map[sniffarrv1.Source]string{sniffarrv1.Source_SOURCE_ANNOUNCE: "announce", sniffarrv1.Source_SOURCE_SAMPLE: "sample", sniffarrv1.Source_SOURCE_ARR: "arr", sniffarrv1.Source_SOURCE_TORZNAB: "torznab"}
 	sorts       = map[sniffarrv1.Sort]string{sniffarrv1.Sort_SORT_PEERS: "peers", sniffarrv1.Sort_SORT_LAST_SEEN: "last_seen", sniffarrv1.Sort_SORT_SIZE: "size",
 		sniffarrv1.Sort_SORT_FIRST_SEEN: "first_seen"}

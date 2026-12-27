@@ -97,10 +97,12 @@ rejected torrent) or `duplicate` (recorded before);
 `sniffarr.source.result` is `ok` (a feed), `refused` (a Newznab error, as
 for credentials the source does not take) or `failed` (no answer, a status
 other than 2xx, or an answer that is neither); `sniffarr.source.outcome` is
-`stored`, `queued`, `rejected` or `duplicate` (recorded before), a listing
-without an infohash counted in none;
+`stored`, `queued`, `rejected` or `duplicate` (recorded before, or with a title
+banned or too long that rejects nothing new), a listing without an infohash
+counted in none;
 `sniffarr.probe.priority` is `search` or `background`;
-`sniffarr.probe.outcome` is `tracks`, `unknown`, `no_peers` or `timeout`;
+`sniffarr.probe.outcome` is `tracks`, `unknown`, `no_peers`, `timeout` or
+`refused` (a banned torrent);
 `sniffarr.seed.reason` is `ratio` (uploaded as much as downloaded), `age`
 (seeded for `-seed-max-age`), `useless` (no connected peer needed it at the
 first check after the probe), `idle` (no peer needed it and it uploaded

@@ -24,10 +24,13 @@ const (
 
 // Torrent is a torrent to store.
 type Torrent struct {
-	Hash      Hash
-	Name      string
-	Size      int64
-	Files     []rules.File
+	Hash  Hash
+	Name  string
+	Size  int64
+	Files []rules.File
+	// Judged is the verdict on Name and Files; Insert judges them itself when
+	// it is on others.
+	Judged    rules.Judged
 	Discovery string
 	SeenAt    time.Time
 	// Kind, when set, was decided by KindLayer.
@@ -158,8 +161,8 @@ func (s *Store) Known(ctx context.Context, hashes []Hash, seen time.Time) (store
 			if err := touch(ctx, tx, args, seen); err != nil {
 				return err
 			}
-			rows, err := tx.QueryContext(ctx, "SELECT infohash, 1 FROM torrent_releases WHERE infohash IN ("+in+") UNION ALL SELECT infohash, 0 FROM ingest_rejected WHERE infohash IN ("+in+")",
-				append(args, args...)...)
+			rows, err := tx.QueryContext(ctx, "SELECT infohash, 1 FROM torrent_releases WHERE infohash IN ("+in+") UNION ALL SELECT infohash, 0 FROM ingest_rejected WHERE infohash IN ("+in+
+				") UNION ALL SELECT infohash, 0 FROM ingest_refused WHERE version = ? AND infohash IN ("+in+")", slices.Concat(args, args, []any{rules.BannedVersion}, args)...)
 			if err != nil {
 				return err
 			}
@@ -189,14 +192,19 @@ func (s *Store) Known(ctx context.Context, hashes []Hash, seen time.Time) (store
 // files, and copies its kind, if it has one, to the stored torrents of the
 // same title key whose kind is unknown; it returns whether it stored the
 // torrent and how many it copied the kind to. It stores nothing when the hash
-// is already stored or rejected. A torrent RecordArr recorded an event with a
+// is already stored or rejected, and rejects one rules.Judge does not accept, as
+// Reject does for its verdict. A torrent RecordArr recorded an event with a
 // work for gets the work of the latest such event, as RecordArr gives it;
 // one without such an event that takes the work of its title key's match
 // has that match journaled on it.
 func (s *Store) Insert(ctx context.Context, t Torrent) (inserted bool, copied int, err error) {
+	if reason := t.Judged.On(t.Name, t.Files).Reason(); reason != rules.Accept {
+		_, err := s.Reject(ctx, t.Hash, reason, t.Name, t.Size, t.SeenAt)
+		return false, 0, err
+	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		var rejected bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM ingest_rejected WHERE infohash = ?)", t.Hash[:]).Scan(&rejected); err != nil || rejected {
+		if err := tx.QueryRowContext(ctx, "SELECT "+isRejected("?1"), t.Hash[:]).Scan(&rejected); err != nil || rejected {
 			return err
 		}
 		var id int64
@@ -856,12 +864,13 @@ type AudioCounts struct {
 
 // Statements of Stats that read only an index, in its order, so none sorts:
 // classCounts groups in the column order of torrent_releases_counts,
-// rejectedCounts reads ingest_rejected_reason, hourScan and dayCount
-// torrent_releases_first_seen. hourScan is bucketed by the caller: a GROUP
-// BY on the hour would sort every row through a temp B-tree.
+// rejectedCounts reads ingest_rejected_reason and the refusals of the version
+// it is given, hourScan and dayCount torrent_releases_first_seen. hourScan is
+// bucketed by the caller: a GROUP BY on the hour would sort every row through
+// a temp B-tree.
 const (
 	classCounts    = "SELECT coalesce(kind, ''), coalesce(kind_layer, ''), coalesce(source, ''), count(*) FROM torrent_releases GROUP BY source, kind_layer, kind"
-	rejectedCounts = "SELECT reason, count(*) FROM ingest_rejected GROUP BY reason"
+	rejectedCounts = "SELECT reason, count(*) FROM ingest_rejected GROUP BY reason UNION ALL SELECT '" + string(rules.Banned) + "', count(*) FROM ingest_refused WHERE version = ? HAVING count(*) > 0"
 	hourScan       = "SELECT first_seen FROM torrent_releases WHERE first_seen >= ? ORDER BY first_seen"
 	dayCount       = "SELECT count(*) FROM torrent_releases WHERE first_seen > ?"
 )
@@ -914,7 +923,7 @@ func (s *Store) Stats(ctx context.Context, now time.Time, hours int) (Stats, err
 		}
 		st.Rejected[reason] = n
 		return nil
-	}, rejectedCounts); err != nil {
+	}, rejectedCounts, rules.BannedVersion); err != nil {
 		return Stats{}, err
 	}
 	hour := now.Unix() / 3600

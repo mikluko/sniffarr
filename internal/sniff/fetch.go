@@ -16,6 +16,7 @@ import (
 
 	sniffarrv1 "sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1"
 	"sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1/sniffarrv1connect"
+	"sarak.sh/mikluko/sniffarr/internal/rules"
 )
 
 // FetcherConfig tunes a Fetcher. Zero fields take the default named in their
@@ -304,7 +305,11 @@ func (f *Fetcher) result(ctx context.Context, h Hash, m Metadata, err error) (*s
 			t.Files[i] = &sniffarrv1.File{Path: strings.ToValidUTF8(file.Path, "\uFFFD"), Size: file.Size}
 		}
 		r.Outcome = &sniffarrv1.Result_Torrent{Torrent: t}
-		f.cfg.Log.DebugContext(ctx, "fetched", infohash, "outcome", "torrent", "name", t.Name, "size", t.Size, "files", len(t.Files))
+		if judge(t.Name, m.Files) != rules.Accept {
+			f.cfg.Log.DebugContext(ctx, "fetched", infohash, "outcome", "torrent")
+		} else {
+			f.cfg.Log.DebugContext(ctx, "fetched", infohash, "outcome", "torrent", "name", t.Name, "size", t.Size, "files", len(t.Files))
+		}
 		return r, "torrent"
 	case errors.Is(err, ErrNoPeers):
 		f.stats.noPeers.Add(1)

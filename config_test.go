@@ -186,6 +186,18 @@ func TestLoadComponents(t *testing.T) {
 		{name: "wait for the API with a component", args: []string{"-wait-api", "-ui"}, env: []string{"SNIFFARR_URL", "http://api:8080"}, err: "-wait-api runs alone: drop -api, -ui, -sniff, -fetch and -probe"},
 		{name: "wait for the API with the API", args: []string{"-wait-api", "-api"}, env: apiEnv, err: "-wait-api runs alone"},
 		{name: "wait for the API with probes", args: []string{"-wait-api", "-probe"}, env: []string{"SNIFFARR_URL", "http://api:8080"}, err: "-wait-api runs alone"},
+		{name: "count the banned", args: []string{"-count-banned"}, env: apiEnv, want: func(t *testing.T, c config) {
+			require.True(t, c.banned.count)
+			require.False(t, c.banned.remove)
+			require.Equal(t, apiEnv[1], c.banned.db)
+		}},
+		{name: "remove the banned of a seed directory", args: []string{"-remove-banned", "-probe-dir", "/seeds/a"}, want: func(t *testing.T, c config) {
+			require.True(t, c.banned.remove)
+			require.Equal(t, "/seeds/a", c.banned.seeds)
+		}},
+		{name: "count the banned of nothing", args: []string{"-count-banned"}, err: "set SNIFFARR_DB, -probe-dir or both"},
+		{name: "count and remove the banned", args: []string{"-count-banned", "-remove-banned"}, env: apiEnv, err: "want one"},
+		{name: "count the banned with a component", args: []string{"-count-banned", "-api"}, env: apiEnv, err: "run alone"},
 		{name: "unknown flag", args: []string{"-discover"}, err: "flag provided but not defined: -discover"},
 		{name: "not a number", args: []string{"-fetch", "-fetchers", "many"}, err: `invalid value "many" for flag -fetchers`},
 		{name: "zero rate", args: []string{"-fetch", "-rate", "0"}, err: "-fetchers, -rate, -walkers and -min-peers: want positive integers"},

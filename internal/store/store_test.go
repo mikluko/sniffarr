@@ -312,7 +312,7 @@ func TestMigrateModules(t *testing.T) {
 	for _, name := range []string{"torrent_releases", "torrent_releases_fts", "torrent_files", "torrent_audio", "task_dead", "task_backlog",
 		"ingest_rejected", "ingest_token_usage", "stat_peers_by_hour", "stat_peers_by_day", "stat_top", "tmdb_works", "tmdb_ids", "state",
 		"torrent_releases_fts_data", "torrent_releases_fts_idx", "torrent_releases_fts_docsize", "torrent_releases_fts_config", "torrent_journal",
-		"stat_top_history", "torznab_listings"} {
+		"stat_top_history", "torznab_listings", "ingest_refused"} {
 		require.Contains(t, names, "table "+name)
 	}
 	for _, name := range names {

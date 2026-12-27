@@ -34,7 +34,9 @@ key follows. Neither TMDB's search nor the classifier replaces an `arr` match; a
 event does. A release not stored is queued, ahead of announced infohashes,
 and gets the work and the match when its metadata is stored; one the DHT
 never yields, such as a private tracker's, stays unfetched. A rejected
-infohash is not queued.
+infohash is not queued. An event with a title that is
+[banned, or too long to be judged](components.md#banned-torrents), is not
+recorded, and its infohash is rejected.
 
 Every grab is demand, with or without an infohash: `grabs_week` in a
 `WorkSummary`, in `Title`, `SearchTitles`, `Top` and `Card`, counts the

@@ -67,6 +67,9 @@ type config struct {
 	// waitAPI is -wait-api: wait for the API at client.URL to serve this
 	// release, and run nothing else.
 	waitAPI bool
+	// banned is -count-banned or -remove-banned: do that, and run nothing
+	// else.
+	banned bannedConfig
 }
 
 func (c config) LogLevel() slog.Level { return c.logLevel }
@@ -102,6 +105,8 @@ func load(args []string, lookup func(string) (string, bool), output io.Writer) (
 	fs.BoolVar(&c.on.sniff, "sniff", false, "walk the DHT and report the infohashes it reveals to the ingest API")
 	fs.BoolVar(&c.on.fetch, "fetch", false, "take fetch tasks from the ingest API and return their metadata")
 	fs.BoolVar(&c.waitAPI, "wait-api", false, "wait until the API at SNIFFARR_URL serves this release, then exit; alone, without the components")
+	fs.BoolVar(&c.banned.count, "count-banned", false, "count what the database at SNIFFARR_DB and the seed directory at -probe-dir, either or both, hold of torrents whose names advertise child sexual abuse material, then exit; alone, without the components; reads only")
+	fs.BoolVar(&c.banned.remove, "remove-banned", false, "delete what -count-banned counts, at once and for good, then exit; alone, without the components")
 	fs.BoolVar(&c.probe, "probe", false, "probe stored releases for their tracks: -api queues probes, -fetch takes them and seeds; off, no component probes")
 	fs.IntVar(&c.dht.Network.Port, "port", sniffer.DefaultPort, "TCP and UDP port for peers and the DHT; 0 picks a free one")
 	var portOffset int
@@ -134,6 +139,9 @@ func load(args []string, lookup func(string) (string, bool), output io.Writer) (
 		if err := c.logLevel.UnmarshalText([]byte(v)); err != nil {
 			return c, errors.New("SNIFFARR_LOG_LEVEL: want debug, info, warn or error")
 		}
+	}
+	if c.banned.count || c.banned.remove {
+		return loadBanned(c, probeDir, getenv)
 	}
 	if c.waitAPI {
 		return loadWaitAPI(c, getenv)
@@ -199,6 +207,21 @@ func load(args []string, lookup func(string) (string, bool), output io.Writer) (
 			return c, err
 		}
 		c.api.Probes = c.probe
+	}
+	return c, nil
+}
+
+// loadBanned completes c for -count-banned or -remove-banned, which run
+// alone and need SNIFFARR_DB or -probe-dir.
+func loadBanned(c config, probeDir string, getenv func(string) string) (config, error) {
+	c.banned.db, c.banned.seeds = getenv("SNIFFARR_DB"), probeDir
+	switch {
+	case c.banned.count && c.banned.remove:
+		return c, errors.New("-count-banned and -remove-banned: want one")
+	case c.on != (components{}) || c.probe || c.waitAPI:
+		return c, errors.New("-count-banned and -remove-banned run alone: drop -api, -ui, -sniff, -fetch, -probe and -wait-api")
+	case c.banned.db == "" && c.banned.seeds == "":
+		return c, errors.New("-count-banned and -remove-banned: set SNIFFARR_DB, -probe-dir or both")
 	}
 	return c, nil
 }

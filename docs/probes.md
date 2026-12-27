@@ -45,13 +45,13 @@ sequenceDiagram
     P-->>F: -min-peers within -peer-wait
     F->>P: metadata by BEP 9
     P-->>F: file list, within -fetch-timeout
-    Note over F: picks the largest video file
+    Note over F: refuses a banned torrent, else picks the largest video file
     loop each header read, up to Tracks or moov
         F->>P: the pieces the read covers
         P-->>F: pieces, verified by hash
     end
     Note over F: stops at max_bytes or -probe-timeout
-    F->>A: ProbeResult: tracks or failure, bytes downloaded
+    F->>A: ProbeResult: tracks, failure or refusal, bytes downloaded
     loop every minute while seeding
         F->>A: ProbeUpload: bytes uploaded
     end
@@ -75,9 +75,14 @@ an order of a release whose probe is handed out already. Each release is
 probed once, and
 the outcome is stored, the tracks in their own table: read, unknown
 (no file of those formats, a track list beyond `max_bytes` or of more than
-128 tracks, or a header the probe cannot read), or failed (fewer than `-min-peers` peers within
+128 tracks, a header the probe cannot read, or [too much
+text](components.md#banned-torrents) to be judged, of which it asks for no
+piece), or failed (fewer than `-min-peers` peers within
 `-peer-wait`, the metadata not within `-fetch-timeout`, or the pieces not
-before `-probe-timeout`). The release's journal records each request, once a
+before `-probe-timeout`). A probe that finds the torrent
+[banned](components.md#banned-torrents) by a file path asks for no piece; it
+stores and journals no outcome, and the release is not probed again under that
+version of the rule. The release's journal records each request, once a
 day a search that ordered its probe, with the query, the first hand-out of
 each order with the piece data it may download and when the hold ends,
 and each outcome with the piece data downloaded, the first 32
@@ -103,13 +108,15 @@ stateDiagram-v2
     Ordered --> Held: ProbeTask
     Held --> Ordered: hold ends, API stops
     Held --> Read: tracks
-    Held --> Unknown: no video file, beyond max_bytes, over 128 tracks, unreadable
+    Held --> Unknown: no video file, beyond max_bytes, over 128 tracks, unreadable, too much text
     Held --> Failed: too few peers, no metadata, pieces too slow
+    Held --> Refused: banned
     Read --> Ordered: RequestProbe
     Unknown --> Ordered: RequestProbe
     Failed --> Ordered: after the backoff, doubled per failure
     Failed --> RunOut: SNIFFARR_PROBE_ATTEMPTS failed
     RunOut --> Ordered: twice the peers, and two more
+    Refused --> Ordered: another version of the rule
 ```
 
 The API meters the piece data probes download per UTC day, as it meters
@@ -163,4 +170,7 @@ which pieces are complete survive a restart when it is `-probe-dir`; a
 torrent restored at a restart, its peers yet to connect, starts its
 `-seed-idle` anew and is not judged at the first look. A torrent past its
 ratio, `-seed-max-age` or `-seed-max-size` at the restart has its pieces
-deleted without being reopened. Metadata fetches upload nothing.
+deleted without being reopened. One [banned](components.md#banned-torrents) at
+the restart, or with too much text to be judged, is not reopened either; short
+of those limits its pieces and its state stay, for another version of the rule
+to judge. Metadata fetches upload nothing.

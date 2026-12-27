@@ -6,6 +6,8 @@ import (
 	"errors"
 	"maps"
 	"time"
+
+	"sarak.sh/mikluko/sniffarr/internal/rules"
 )
 
 // Apps of ArrEvent.
@@ -55,6 +57,8 @@ type ArrRecorded struct {
 	Work int64
 	// Stored reports whether the event's torrent is stored.
 	Stored bool
+	// Refused reports whether rules.Judge does not accept the title.
+	Refused bool
 }
 
 // RecordArr records the event once per app, event and key, filling in the
@@ -66,9 +70,19 @@ type ArrRecorded struct {
 // journaled on its infohash once, when it first has one, at the event's own
 // time, with now as recorded_at when the two are more than a minute apart;
 // the matches it applies are journaled at now, with the event's time as
-// event_at.
+// event_at. Of an event whose title rules.Judge does not accept it records
+// nothing, and rejects the infohash, if it has one: a banned one as Refuse does,
+// one rules.TooLong unless it is stored.
 func (s *Store) RecordArr(ctx context.Context, e ArrEvent, now time.Time) (ArrRecorded, error) {
 	var r ArrRecorded
+	if reason := rules.Judge(e.Title, nil).Reason(); reason != rules.Accept {
+		r.Refused = true
+		if e.Hash == nil {
+			return r, nil
+		}
+		_, err := s.rejectTitled(ctx, *e.Hash, reason, now)
+		return r, err
+	}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var work any
 		if e.TMDBID != 0 {

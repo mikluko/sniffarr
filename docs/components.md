@@ -104,7 +104,12 @@ letter outside the allowed scripts, Latin and Cyrillic by default. Only the
 name is judged by script, not file paths; digits, punctuation, symbols, and
 letters of the Common and Inherited scripts always pass. A rejected infohash is
 remembered with its reason, so it is never queued again, and its journal entry
-keeps the torrent's name and size.
+keeps the torrent's name and size; `banned` differs in both, and `toolong`
+keeps no name.
+
+Before any other reason it rejects, as `banned`, a torrent that advertises
+child sexual abuse material, and, as `toolong`, one with too much text to be
+judged for that; see [Banned torrents](#banned-torrents).
 
 Accepted torrents are classified in layers, cheapest first, and every release
 records which layer decided its kind:
@@ -281,6 +286,39 @@ marker. A release that belongs to no work is in no top; the episodes and
 seasons of a series all count towards it. It refreshes the distinct peers
 over the last 7 days of each torrent and each work at the same time, so a
 page can sort by them.
+
+## Banned torrents
+
+A torrent is `banned` when its name or a file path advertises child sexual
+abuse material: when it has a keyword of `BannedKeywords` in
+[`internal/rules/banned.go`](../internal/rules/banned.go), as written or
+respelled. Some spellings still pass. No setting turns the rule off.
+
+Every way in is checked. A fetched torrent, a Torznab listing or a Radarr or
+Sonarr event that is banned is not stored, and its infohash is not queued: the
+infohash is remembered as refused, and the name is neither stored, journaled
+nor logged. A stored release with a banned name is never handed to a prober, a
+probe that finds a banned file path asks for no piece, and a banned seed is not
+opened again at a restart.
+
+A refusal holds for one version of the rule, `BannedVersion`, which changes
+with what the rule matches. An infohash another version refused is fetched
+again when it is next seen, and a seed another version refused is judged again
+at a restart, so a torrent refused by mistake comes back once the rule is
+corrected. The API and the fetchers have to be of one release: a refusal by a
+prober of another version leaves the release due a probe.
+
+A torrent is judged whole or rejected as `toolong`, so that none holds up the
+others. That is one whose name or a file path is over 64 KiB, whose name and
+file paths are over 4 MiB together, or with less that takes the rule as long to
+read. The rejection is final, whatever the names say, and the journal keeps the
+torrent's size alone. A listing or an event with a title that long is not
+recorded, and its infohash is rejected unless its torrent is stored. A stored
+release with that much text is not handed to a prober, a probe that finds it
+asks for no piece, and such a seed is not opened again at a restart.
+
+A release stored before the rule knew its word, or refused by a prober, stays
+stored and searchable until it is [removed](banned.md).
 
 ## Broker and streams
 

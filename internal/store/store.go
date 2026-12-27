@@ -63,17 +63,21 @@ type Store struct {
 	keySet bool
 }
 
-//go:embed migrations/*.sql
+//go:embed migrations/*.sql migrations/refusals/*.sql
 var migrations embed.FS
 
-// migrate applies the migrations db has not applied yet.
+// migrate applies the migrations db has not applied yet. A release does not
+// start on a database with more migrations of a component than it carries, so
+// the refusals are a component of their own: 0.48.1 knows none and starts.
 func migrate(ctx context.Context, db *database.DB) error {
-	sub, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		return err
-	}
-	if err := db.Migrate(ctx, "store", sub); err != nil {
-		return fmt.Errorf("migrate: %w", err)
+	for _, c := range []struct{ name, dir string }{{"store", "migrations"}, {"refusals", "migrations/refusals"}} {
+		sub, err := fs.Sub(migrations, c.dir)
+		if err != nil {
+			return err
+		}
+		if err := db.Migrate(ctx, c.name, sub); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
 	}
 	return nil
 }

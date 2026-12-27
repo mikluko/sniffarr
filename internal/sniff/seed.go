@@ -21,6 +21,7 @@ import (
 
 	sniffarrv1 "sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1"
 	"sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1/sniffarrv1connect"
+	"sarak.sh/mikluko/sniffarr/internal/rules"
 )
 
 const (
@@ -69,12 +70,46 @@ type seedOpener func(h Hash, info []byte) (seedTorrent, error)
 // opened, of the info dictionary, nil when its info could not be read.
 type seedDiscarder func(h Hash, info []byte) error
 
-// seedState is a seeded torrent as the state file keeps it.
+// seedState is a seeded torrent, or a refused one, as the state file keeps it.
 type seedState struct {
-	Infohash   string    `json:"infohash"`
-	Added      time.Time `json:"added"`
-	Downloaded int64     `json:"downloaded"`
-	Uploaded   int64     `json:"uploaded"`
+	// Infohash is "" for a refused torrent: 0.48.1, which knows no refusals,
+	// passes such a state over and would seed any other.
+	Infohash   string       `json:"infohash"`
+	Added      time.Time    `json:"added"`
+	Downloaded int64        `json:"downloaded"`
+	Uploaded   int64        `json:"uploaded"`
+	Refused    *seedRefusal `json:"refused,omitempty"`
+}
+
+// seedRefusal is the infohash of a torrent rules.Judge did not accept, with its
+// rules.BannedVersion.
+type seedRefusal struct {
+	Infohash string `json:"infohash"`
+	Version  int    `json:"version"`
+}
+
+// hash returns the state's infohash, and false when it gives none.
+func (st seedState) hash() (Hash, bool) {
+	s := st.Infohash
+	if st.Refused != nil {
+		s = st.Refused.Infohash
+	}
+	raw, err := hex.DecodeString(s)
+	if err != nil || len(raw) != len(Hash{}) {
+		return Hash{}, false
+	}
+	return Hash(raw), true
+}
+
+// isRefused reports whether this rules.BannedVersion refused the torrent
+// before, or rules.Judge does not accept its info dictionary. One that does not
+// decode is a seedOpener's to refuse.
+func (st seedState) isRefused(info []byte) bool {
+	if st.Refused != nil && st.Refused.Version == rules.BannedVersion {
+		return true
+	}
+	reason, err := judgeInfo(info)
+	return err == nil && reason != rules.Accept
 }
 
 type seedEntry struct {
@@ -124,6 +159,8 @@ type Seeder struct {
 
 	mu      sync.Mutex
 	entries []*seedEntry
+	// refused are the states Restore seeded nothing of, kept for the next one.
+	refused []seedState
 	// reported is the upload each entry's counter reached, by hash.
 	reported map[Hash]int64
 	// unsent is the upload Ingest has not been told of; Run alone uses it.
@@ -193,10 +230,12 @@ func (s *Seeder) infoPath(h Hash) string {
 // Restore reopens with open the torrents the state file lists, keeping what
 // they uploaded before, and deletes with discard, unopened, those plan
 // removes by ratio, MaxAge or MaxBytes. A torrent that fails to open is
-// forgotten; a missing state file restores none. A restored torrent starts
-// its Idle at the restore and, its peers yet to connect, is not judged at
-// the first check as an added one is. It is called before Add, Run and
-// check.
+// forgotten; a missing state file restores none. One rules.Judge does not
+// accept is not opened, and keeps its state, info and data: the next Restore
+// passes it over again, unless another rules.BannedVersion accepts it. A
+// restored torrent starts its Idle at the restore and, its peers yet to
+// connect, is not judged at the first check as an added one is. It is called
+// before Add, Run and check.
 func (s *Seeder) Restore(open seedOpener, discard seedDiscarder) error {
 	b, err := os.ReadFile(s.statePath())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -215,11 +254,9 @@ func (s *Seeder) Restore(open seedOpener, discard seedDiscarder) error {
 	}
 	seeds := make([]restored, 0, len(states))
 	for _, st := range states {
-		raw, err := hex.DecodeString(st.Infohash)
-		if err != nil || len(raw) != len(Hash{}) {
-			continue
+		if h, ok := st.hash(); ok {
+			seeds = append(seeds, restored{h: h, st: st})
 		}
-		seeds = append(seeds, restored{h: Hash(raw), st: st})
 	}
 	slices.SortStableFunc(seeds, func(a, b restored) int { return a.st.Added.Compare(b.st.Added) })
 	now := s.cfg.Now()
@@ -229,19 +266,27 @@ func (s *Seeder) Restore(open seedOpener, discard seedDiscarder) error {
 	}
 	why := plan(status, now, s.cfg)
 	var entries []*seedEntry
+	var refused []seedState
 	reported := map[Hash]int64{}
 	for i, sd := range seeds {
 		h, st := sd.h, sd.st
+		infohash := hex.EncodeToString(h[:])
 		info, err := os.ReadFile(s.infoPath(h))
 		if why[i] != "" {
 			if err != nil {
 				info = nil
 			}
 			if err := errors.Join(err, discard(h, info)); err != nil {
-				s.cfg.Log.Warn("seed not discarded", "infohash", st.Infohash, "err", err)
+				s.cfg.Log.Warn("seed not discarded", "infohash", infohash, "err", err)
 			}
 			_ = os.Remove(s.infoPath(h))
 			s.removed(context.Background(), h, why[i], st.Downloaded, st.Uploaded)
+			continue
+		}
+		if err == nil && st.isRefused(info) {
+			s.cfg.Log.Warn("refused seed not restored, its info and data stay on disk", "infohash", infohash)
+			st.Infohash, st.Refused = "", &seedRefusal{Infohash: infohash, Version: rules.BannedVersion}
+			refused = append(refused, st)
 			continue
 		}
 		var t seedTorrent
@@ -249,7 +294,7 @@ func (s *Seeder) Restore(open seedOpener, discard seedDiscarder) error {
 			t, err = open(h, info)
 		}
 		if err != nil {
-			s.cfg.Log.Warn("seed not restored", "infohash", st.Infohash, "err", err)
+			s.cfg.Log.Warn("seed not restored", "infohash", infohash, "err", err)
 			_ = os.Remove(s.infoPath(h))
 			continue
 		}
@@ -258,7 +303,7 @@ func (s *Seeder) Restore(open seedOpener, discard seedDiscarder) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries, s.reported = entries, reported
+	s.entries, s.refused, s.reported = entries, refused, reported
 	return s.saveLocked()
 }
 
@@ -438,7 +483,7 @@ func (s *Seeder) saveLocked() error {
 	for i, e := range s.entries {
 		states[i] = seedState{Infohash: hex.EncodeToString(e.hash[:]), Added: e.added, Downloaded: e.downloaded, Uploaded: s.reported[e.hash]}
 	}
-	b, err := json.Marshal(states)
+	b, err := json.Marshal(append(states, s.refused...))
 	if err != nil {
 		return err
 	}

@@ -5,10 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"math"
 	"slices"
 	"strings"
 	"time"
+
+	"sarak.sh/mikluko/sniffarr/internal/rules"
 )
 
 // Kinds of journal entries, each with its outcomes.
@@ -241,9 +244,22 @@ func clip(s string) string {
 	return s[:end] + "…"
 }
 
-// journal writes one entry of the hash inside tx, its detail clipped; an
-// empty detail writes NULL.
+// journal writes one entry of the hash inside tx, its detail clipped and
+// without a name, title or path rules.IsBanned then matches; an empty detail
+// writes NULL.
 func journal(ctx context.Context, tx *sql.Tx, h Hash, at time.Time, kind, outcome string, detail map[string]any) error {
+	for _, key := range []string{"name", "title", "path"} {
+		name, ok := detail[key].(string)
+		if !ok {
+			continue
+		}
+		detail = maps.Clone(detail)
+		if name = clip(name); rules.IsBanned(name) {
+			delete(detail, key)
+		} else {
+			detail[key] = name
+		}
+	}
 	var d any
 	if len(detail) > 0 {
 		cut, err := clipped(detail)

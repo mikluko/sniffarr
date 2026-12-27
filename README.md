@@ -47,6 +47,7 @@ component.
 - [Torznab sources](docs/sources.md): the latest listings of Torznab indexers as a source of releases
 - [Web UI](docs/web-ui.md): the pages, their parameters and the language
 - [Configuration](docs/configuration.md): every flag and variable of every component
+- [Banned torrents](docs/banned.md): counting and removing what is stored and seeded of them
 - [Telemetry](docs/telemetry.md): metrics, traces and logs
 - [Helm](docs/helm.md): the chart, a Deployment per component or one process
 - [Development](docs/development.md): building the image, generating code and cutting a release

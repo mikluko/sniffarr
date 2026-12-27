@@ -129,10 +129,7 @@ func (s *Service) takeProbe(ctx context.Context, now time.Time) (*orders.Order, 
 			return nil, err
 		}
 		o := got[0]
-		if o.Priority == store.PriorityRequest {
-			return o, nil
-		}
-		due, err := s.Store.ProbeDue(ctx, o.Hash, now)
+		due, err := s.probeDue(ctx, o, now)
 		if err != nil {
 			s.ProbeOrders.Release(owner)
 			return nil, err
@@ -146,6 +143,19 @@ func (s *Service) takeProbe(ctx context.Context, now time.Time) (*orders.Order, 
 			}
 		}
 	}
+}
+
+// probeDue reports whether the order o is to be handed out at now: its
+// release is admitted, and due a probe unless one was requested.
+func (s *Service) probeDue(ctx context.Context, o *orders.Order, now time.Time) (bool, error) {
+	admitted, err := s.Store.Admit(ctx, []store.Hash{o.Hash}, now)
+	if err != nil || len(admitted) == 0 {
+		return false, err
+	}
+	if o.Priority == store.PriorityRequest {
+		return true, nil
+	}
+	return s.Store.ProbeDue(ctx, o.Hash, now)
 }
 
 func (s *Service) ProbeResult(ctx context.Context, req *connect.Request[sniffarrv1.ProbeResultRequest]) (*connect.Response[sniffarrv1.ProbeResultResponse], error) {
@@ -171,6 +181,8 @@ func (s *Service) ProbeResult(ctx context.Context, req *connect.Request[sniffarr
 			r.name, r.failed = store.ProbeNoPeers, true
 		case sniffarrv1.ProbeFailure_PROBE_FAILURE_TIMEOUT:
 			r.name, r.failed = store.ProbeTimeout, true
+		case sniffarrv1.ProbeFailure_PROBE_FAILURE_REFUSED:
+			r.name, r.refused, r.rule = "refused", true, int(m.GetRuleVersion())
 		default:
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("probe failure %v", o.Failure))
 		}
@@ -200,7 +212,7 @@ func (s *Service) ProbeResult(ctx context.Context, req *connect.Request[sniffarr
 }
 
 // probeRecord is a probe result to record, with the order it settles, nil
-// when none is held for it.
+// when none is held for it, and the version of the rule that refused it.
 type probeRecord struct {
 	s          *Service
 	h          store.Hash
@@ -209,6 +221,8 @@ type probeRecord struct {
 	name       string
 	probe      store.Probe
 	failed     bool
+	refused    bool
+	rule       int
 	downloaded int64
 	leases     int
 }
@@ -218,6 +232,12 @@ type probeRecord struct {
 // schedules it again on PriorityArr once its backoff is out.
 func (r *probeRecord) record(ctx context.Context) error {
 	s, cfg := r.s, r.s.Probe
+	if r.refused {
+		if _, err := s.Store.Refuse(ctx, r.h, r.rule, r.now); err != nil {
+			return err
+		}
+		return r.ack(ctx)
+	}
 	if !r.failed {
 		r.probe.Leases = r.leases
 		if err := s.Store.ProbeDone(ctx, r.h, r.probe, r.now); err != nil {

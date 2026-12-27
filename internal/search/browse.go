@@ -192,6 +192,8 @@ var rejections = map[rules.Reason]sniffarrv1.Rejection{
 	rules.Small:    sniffarrv1.Rejection_REJECTION_SMALL,
 	rules.NoMedia:  sniffarrv1.Rejection_REJECTION_NO_MEDIA,
 	rules.Script:   sniffarrv1.Rejection_REJECTION_SCRIPT,
+	rules.Banned:   sniffarrv1.Rejection_REJECTION_BANNED,
+	rules.TooLong:  sniffarrv1.Rejection_REJECTION_TOO_LONG,
 }
 
 // others are the kinds the UI shows as other.

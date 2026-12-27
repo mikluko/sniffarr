@@ -385,7 +385,8 @@ func TestStatsPlans(t *testing.T) {
 		grouped     bool
 	}{
 		{classCounts, "SCAN torrent_releases USING COVERING INDEX torrent_releases_counts", nil, true},
-		{rejectedCounts, "SCAN ingest_rejected USING COVERING INDEX ingest_rejected_reason", nil, true},
+		{rejectedCounts, "SCAN ingest_rejected USING COVERING INDEX ingest_rejected_reason", []any{1}, true},
+		{rejectedCounts, "SEARCH ingest_refused USING PRIMARY KEY (version=?)", []any{1}, true},
 		{hourScan, "SEARCH torrent_releases USING COVERING INDEX torrent_releases_first_seen (first_seen>?)", []any{0}, false},
 		{dayCount, "SEARCH torrent_releases USING COVERING INDEX torrent_releases_first_seen (first_seen>?)", []any{0}, false},
 		{pendingCounts(1), "SCAN t USING INDEX torrent_releases_background", []any{"ru"}, false},

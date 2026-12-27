@@ -714,4 +714,8 @@ enum Rejection {
   REJECTION_NO_MEDIA = 6;
   // A letter outside the allowed scripts in the name.
   REJECTION_SCRIPT = 7;
+  // The name or a file path advertises child sexual abuse material.
+  REJECTION_BANNED = 8;
+  // The name and the file paths are too long to be judged.
+  REJECTION_TOO_LONG = 9;
 }

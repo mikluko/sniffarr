@@ -146,8 +146,13 @@ const (
 	ProbeFailure_PROBE_FAILURE_TIMEOUT ProbeFailure = 2
 	// The torrent has no Matroska or MP4 file, the file's format is not one,
 	// its track list lies beyond max_bytes of piece data or holds more than
-	// 128 tracks, or its header is malformed. A probe that ends so is not repeated.
+	// 128 tracks, or its header is malformed, or the name and the file paths are
+	// too long to be judged. A probe that ends so is not repeated.
 	ProbeFailure_PROBE_FAILURE_UNKNOWN ProbeFailure = 3
+	// The name or a file path advertises child sexual abuse material; no piece
+	// was asked for. The server rejects the infohash when rule_version is the
+	// version of its own rule.
+	ProbeFailure_PROBE_FAILURE_REFUSED ProbeFailure = 4
 )
 
 // Enum value maps for ProbeFailure.
@@ -157,12 +162,14 @@ var (
 		1: "PROBE_FAILURE_NO_PEERS",
 		2: "PROBE_FAILURE_TIMEOUT",
 		3: "PROBE_FAILURE_UNKNOWN",
+		4: "PROBE_FAILURE_REFUSED",
 	}
 	ProbeFailure_value = map[string]int32{
 		"PROBE_FAILURE_UNSPECIFIED": 0,
 		"PROBE_FAILURE_NO_PEERS":    1,
 		"PROBE_FAILURE_TIMEOUT":     2,
 		"PROBE_FAILURE_UNKNOWN":     3,
+		"PROBE_FAILURE_REFUSED":     4,
 	}
 )
 
@@ -1186,7 +1193,9 @@ type ProbeResultRequest struct {
 	//
 	//	*ProbeResultRequest_File
 	//	*ProbeResultRequest_Failure
-	Outcome       isProbeResultRequest_Outcome `protobuf_oneof:"outcome"`
+	Outcome isProbeResultRequest_Outcome `protobuf_oneof:"outcome"`
+	// The version of the prober's rule, with PROBE_FAILURE_REFUSED.
+	RuleVersion   int32 `protobuf:"varint,5,opt,name=rule_version,json=ruleVersion,proto3" json:"rule_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1258,6 +1267,13 @@ func (x *ProbeResultRequest) GetFailure() ProbeFailure {
 		}
 	}
 	return ProbeFailure_PROBE_FAILURE_UNSPECIFIED
+}
+
+func (x *ProbeResultRequest) GetRuleVersion() int32 {
+	if x != nil {
+		return x.RuleVersion
+	}
+	return 0
 }
 
 type isProbeResultRequest_Outcome interface {
@@ -1514,14 +1530,15 @@ const file_sniffarr_v1_ingest_proto_rawDesc = "" +
 	"\x04task\x18\x01 \x01(\v2\x16.sniffarr.v1.ProbeTaskR\x04task\"D\n" +
 	"\tProbeTask\x12\x1a\n" +
 	"\binfohash\x18\x01 \x01(\fR\binfohash\x12\x1b\n" +
-	"\tmax_bytes\x18\x02 \x01(\x03R\bmaxBytes\"\xc1\x01\n" +
+	"\tmax_bytes\x18\x02 \x01(\x03R\bmaxBytes\"\xe4\x01\n" +
 	"\x12ProbeResultRequest\x12\x1a\n" +
 	"\binfohash\x18\x01 \x01(\fR\binfohash\x12\x1e\n" +
 	"\n" +
 	"downloaded\x18\x02 \x01(\x03R\n" +
 	"downloaded\x12-\n" +
 	"\x04file\x18\x03 \x01(\v2\x17.sniffarr.v1.ProbedFileH\x00R\x04file\x125\n" +
-	"\afailure\x18\x04 \x01(\x0e2\x19.sniffarr.v1.ProbeFailureH\x00R\afailureB\t\n" +
+	"\afailure\x18\x04 \x01(\x0e2\x19.sniffarr.v1.ProbeFailureH\x00R\afailure\x12!\n" +
+	"\frule_version\x18\x05 \x01(\x05R\vruleVersionB\t\n" +
 	"\aoutcome\"d\n" +
 	"\n" +
 	"ProbedFile\x12\x12\n" +
@@ -1542,12 +1559,13 @@ const file_sniffarr_v1_ingest_proto_rawDesc = "" +
 	"\aFailure\x12\x17\n" +
 	"\x13FAILURE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10FAILURE_NO_PEERS\x10\x01\x12\x13\n" +
-	"\x0fFAILURE_TIMEOUT\x10\x02*\x7f\n" +
+	"\x0fFAILURE_TIMEOUT\x10\x02*\x9a\x01\n" +
 	"\fProbeFailure\x12\x1d\n" +
 	"\x19PROBE_FAILURE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16PROBE_FAILURE_NO_PEERS\x10\x01\x12\x19\n" +
 	"\x15PROBE_FAILURE_TIMEOUT\x10\x02\x12\x19\n" +
-	"\x15PROBE_FAILURE_UNKNOWN\x10\x032\x8d\x04\n" +
+	"\x15PROBE_FAILURE_UNKNOWN\x10\x03\x12\x19\n" +
+	"\x15PROBE_FAILURE_REFUSED\x10\x042\x8d\x04\n" +
 	"\rIngestService\x12@\n" +
 	"\x05Sight\x12\x19.sniffarr.v1.SightRequest\x1a\x1a.sniffarr.v1.SightResponse(\x01\x12B\n" +
 	"\x05Fetch\x12\x19.sniffarr.v1.FetchRequest\x1a\x1a.sniffarr.v1.FetchResponse(\x010\x01\x12D\n" +

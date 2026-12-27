@@ -42,7 +42,7 @@ func (s *Store) Screen(ctx context.Context, hashes []Hash, now time.Time) (map[H
 			return nil
 		}, `WITH s(h) AS (VALUES `+values+`)
 SELECT h, EXISTS (SELECT 1 FROM torrent_releases WHERE infohash = s.h),
-	EXISTS (SELECT 1 FROM ingest_rejected WHERE infohash = s.h),
+	`+isRejected("s.h")+`,
 	EXISTS (SELECT 1 FROM task_dead WHERE key = task_dead_key(s.h) AND until > ?)
 FROM s`, args...)
 		if err != nil {
