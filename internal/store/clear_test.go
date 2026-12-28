@@ -33,10 +33,15 @@ func marked(t *testing.T, s *Store, word string) {
 	_, err := s.w.ExecContext(ctx, "INSERT INTO torrent_releases_fts (torrent_releases_fts) VALUES ('optimize')")
 	require.NoError(t, err)
 	for i := 0; i < 300; i += 3 {
-		require.NoError(t, s.tx(ctx, func(tx *sql.Tx) error {
-			return removeBanned(ctx, tx, Hash{byte(i), byte(i >> 8), 1}, time.Now())
-		}))
+		removeOne(t, s, Hash{byte(i), byte(i >> 8), 1})
 	}
+}
+
+// removeOne deletes h as RemoveBanned does.
+func removeOne(t *testing.T, s *Store, h Hash) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, s.tx(ctx, func(tx *sql.Tx) error { return new(BannedCounts).remove(ctx, tx, h, time.Now()) }))
 }
 
 // filesHold reports whether the database at path or a file beside it has word.

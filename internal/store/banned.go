@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -15,7 +16,22 @@ import (
 
 // bannedBatch is how many releases or journal entries one statement of a
 // search for banned names reads.
-const bannedBatch = 5000
+const bannedBatch = 1000
+
+// bannedOfHash counts what is stored of the infohash ?1. It reads the journal
+// by infohash alone: given a kind too, SQLite, which has no statistics here,
+// may read every entry of that kind instead.
+const bannedOfHash = `SELECT
+		(SELECT count(*) FROM torrent_releases WHERE infohash = ?1),
+		(SELECT count(*) FROM torznab_listings WHERE infohash = ?1),
+		(SELECT count(*) FROM arr_events WHERE infohash = ?1),
+		j.entries,
+		j.probed OR EXISTS (SELECT 1 FROM torrent_releases t JOIN probe_releases p ON p.torrent_id = t.id WHERE t.infohash = ?1 AND p.probed_at IS NOT NULL),
+		j.downloaded OR EXISTS (SELECT 1 FROM torrent_releases t JOIN probe_releases p ON p.torrent_id = t.id WHERE t.infohash = ?1 AND p.downloaded > 0)
+	FROM (SELECT count(*) AS entries,
+			coalesce(max(kind IN ('` + JournalProbeLeased + `', '` + JournalProbed + `')), 0) AS probed,
+			coalesce(max(kind = '` + JournalProbed + `' AND json_extract(detail, '$.downloaded') > 0), 0) AS downloaded
+		FROM torrent_journal WHERE infohash = ?1) j`
 
 // BannedCounts is what a database holds of banned torrents: those
 // rules.IsBanned matches a name of, whether a release's name, a stored file's
@@ -44,6 +60,8 @@ type BannedCounts struct {
 // bannedRows is what a search for banned names found.
 type bannedRows struct {
 	hashes map[Hash]bool
+	// tooLong are the infohashes whose stored release is rules.TooLong.
+	tooLong map[Hash]bool
 	// events are the rows of arr_events with such a title and no infohash.
 	events []int64
 	// queried are the journal entries of other infohashes with such a query.
@@ -62,6 +80,23 @@ type queriedEntry struct {
 
 type recordedSearch struct{ kind, query string }
 
+// The names rules.IsBanned is asked about, read by the methods of bannedRows
+// named after them, of the rows a condition is added for.
+const (
+	releaseNames = `SELECT id, infohash, name, (SELECT json_group_array(path) FROM torrent_files WHERE torrent_id = t.id),
+			(SELECT path FROM probe_releases WHERE torrent_id = t.id)
+		FROM torrent_releases t WHERE `
+	entryNames = `SELECT id, infohash, json_extract(detail, '$.name'), json_extract(detail, '$.title'),
+			json_extract(detail, '$.path'), json_extract(detail, '$.query')
+		FROM torrent_journal WHERE `
+	listingTitles = "SELECT 0, infohash, title FROM torznab_listings WHERE "
+	eventTitles   = "SELECT id, infohash, title FROM arr_events WHERE title IS NOT NULL AND "
+)
+
+func newBannedRows() bannedRows {
+	return bannedRows{hashes: map[Hash]bool{}, tooLong: map[Hash]bool{}}
+}
+
 // CountBanned counts what the database at path holds of banned torrents. It
 // only reads: it neither migrates the database nor writes to it.
 func CountBanned(ctx context.Context, path string) (BannedCounts, error) {
@@ -75,7 +110,8 @@ func CountBanned(ctx context.Context, path string) (BannedCounts, error) {
 	if err != nil {
 		return BannedCounts{}, err
 	}
-	return countBanned(ctx, db, found)
+	counts, _, err := countBanned(ctx, db, found)
+	return counts, err
 }
 
 // RemoveBanned deletes what BannedCounts counts, journaling nothing, and
@@ -83,75 +119,150 @@ func CountBanned(ctx context.Context, path string) (BannedCounts, error) {
 // what it is about to delete before it deletes any of it, and returns what it
 // deleted, also when an error, ErrNoRoom among them, stops it partway. So does
 // an error of room, which is asked before each transaction unless it is nil.
+//
+// The names are read before the first transaction, and each transaction judges
+// again what it deletes: what is no longer banned by then stays.
 func (s *Store) RemoveBanned(ctx context.Context, at time.Time, plan func(BannedCounts), room func() error) (done BannedCounts, err error) {
 	defer func() { err = noRoom(err) }()
 	found, err := findBanned(ctx, s.r)
 	if err != nil {
 		return done, err
 	}
-	counts, err := countBanned(ctx, s.r, found)
+	counts, each, err := countBanned(ctx, s.r, found)
 	if err != nil {
 		return done, err
 	}
 	plan(counts)
-	tx := func(f func(*sql.Tx) error) error {
+	if counts == (BannedCounts{}) {
+		return done, nil
+	}
+	err = s.onWriter(ctx, func(conn *sql.Conn) error {
+		if err := waitFor(ctx, conn, clearWait); err != nil {
+			return err
+		}
+		tx := removalTx(ctx, conn, room)
+		for h := range found.hashes {
+			var removed BannedCounts
+			if err := tx(func(tx *sql.Tx) error {
+				banned, err := stillBanned(ctx, tx, h)
+				if err != nil || !banned {
+					return err
+				}
+				removed = BannedCounts{Torrents: 1, Probed: each[h].Probed, Downloaded: each[h].Downloaded}
+				return removed.remove(ctx, tx, h, at)
+			}); err != nil {
+				return err
+			}
+			done.add(removed)
+		}
+		for _, r := range found.strays(&done) {
+			var n int64
+			if err := tx(func(tx *sql.Tx) (err error) {
+				n, err = r.remove(ctx, tx)
+				return err
+			}); err != nil {
+				return err
+			}
+			*r.count += int(n)
+		}
+		return nil
+	})
+	return done, err
+}
+
+// stillBanned reports whether findBanned would find h now.
+func stillBanned(ctx context.Context, tx *sql.Tx, h Hash) (bool, error) {
+	found := newBannedRows()
+	for _, names := range []struct {
+		query string
+		read  func(*sql.Rows) (int64, error)
+	}{
+		{releaseNames + "infohash = ?", found.release},
+		{entryNames + "infohash = ?", found.entry},
+		{listingTitles + "infohash = ?", found.title},
+		{eventTitles + "infohash = ?", found.title},
+	} {
+		err := eachOn(ctx, tx, func(rows *sql.Rows) error {
+			_, err := names.read(rows)
+			return err
+		}, names.query, h[:])
+		if err != nil || found.hashes[h] {
+			return found.hashes[h], err
+		}
+	}
+	var refused bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM torrent_releases WHERE infohash = ?1) AND "+isRefused("?1"), h[:]).Scan(&refused)
+	return refused, err
+}
+
+// removalTx returns what runs each transaction of a removal on conn, asking
+// room before it and letting other writers in between.
+func removalTx(ctx context.Context, conn *sql.Conn, room func() error) func(func(*sql.Tx) error) error {
+	var b breather
+	return func(f func(*sql.Tx) error) error {
+		if err := b.breathe(ctx); err != nil {
+			return err
+		}
 		if room != nil {
 			if err := room(); err != nil {
 				return err
 			}
 		}
-		return s.tx(ctx, f)
-	}
-	for h := range found.hashes {
-		var removed BannedCounts
-		if err := tx(func(tx *sql.Tx) error {
-			var err error
-			if removed, err = countBanned(ctx, tx, bannedRows{hashes: map[Hash]bool{h: true}}); err != nil {
-				return err
-			}
-			return removeBanned(ctx, tx, h, at)
-		}); err != nil {
-			return done, err
-		}
-		done.add(removed)
-	}
-	return done, removeStrays(ctx, tx, found, &done)
-}
-
-// removeStrays deletes the rows found has apart from its torrents, each in a
-// transaction of tx, adding each to done.
-func removeStrays(ctx context.Context, tx func(func(*sql.Tx) error) error, found bannedRows, done *BannedCounts) error {
-	remove := func(count *int, stmt string, args ...any) error {
-		err := tx(func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, stmt, args...)
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
 			return err
-		})
-		if err == nil {
-			*count++
 		}
+		start := time.Now()
+		if err := f(tx); err != nil {
+			return errors.Join(err, tx.Rollback())
+		}
+		err = tx.Commit()
+		b.held += time.Since(start)
 		return err
 	}
-	for _, id := range found.events {
-		if err := remove(&done.Events, "DELETE FROM arr_events WHERE id = ?", id); err != nil {
-			return err
+}
+
+// stray is a row a removal deletes by itself: with stmt, given args, and with
+// name, unless empty, the query of the name to judge again before. SQLite can
+// give the ID of a row deleted since to another.
+type stray struct {
+	count      *int
+	name, stmt string
+	args       []any
+}
+
+// strays are the rows f has apart from its torrents, to be counted in done.
+func (f *bannedRows) strays(done *BannedCounts) []stray {
+	var all []stray
+	for _, id := range f.events {
+		all = append(all, stray{&done.Events, "SELECT title FROM arr_events WHERE id = ?", "DELETE FROM arr_events WHERE id = ?", []any{id}})
+	}
+	for _, e := range f.queried {
+		all = append(all, stray{&done.Journal, "SELECT json_extract(detail, '$.query') FROM torrent_journal WHERE id = ?", "DELETE FROM torrent_journal WHERE id = ?", []any{e.id}})
+	}
+	for _, q := range f.searches {
+		all = append(all, stray{&done.Searches, "", "DELETE FROM tmdb_searches WHERE kind = ? AND query = ?", []any{q.kind, q.query}})
+	}
+	for _, key := range f.matches {
+		all = append(all, stray{&done.Matches, "", "DELETE FROM tmdb_matches WHERE title_key = ?1 AND NOT EXISTS (SELECT 1 FROM torrent_releases WHERE title_key = ?1)", []any{key}})
+	}
+	return all
+}
+
+// remove deletes the row if it is there and banned still, and returns how many
+// it deleted.
+func (r stray) remove(ctx context.Context, tx *sql.Tx) (int64, error) {
+	if r.name != "" {
+		var name sql.NullString
+		if err := tx.QueryRowContext(ctx, r.name, r.args...).Scan(&name); err != nil || !rules.IsBanned(name.String) {
+			return 0, ignoreNoRows(err)
 		}
 	}
-	for _, e := range found.queried {
-		if err := remove(&done.Journal, "DELETE FROM torrent_journal WHERE id = ?", e.id); err != nil {
-			return err
-		}
+	res, err := tx.ExecContext(ctx, r.stmt, r.args...)
+	if err != nil {
+		return 0, err
 	}
-	for _, q := range found.searches {
-		if err := remove(&done.Searches, "DELETE FROM tmdb_searches WHERE kind = ? AND query = ?", q.kind, q.query); err != nil {
-			return err
-		}
-	}
-	for _, key := range found.matches {
-		if err := remove(&done.Matches, "DELETE FROM tmdb_matches WHERE title_key = ?", key); err != nil {
-			return err
-		}
-	}
-	return nil
+	return res.RowsAffected()
 }
 
 func (c *BannedCounts) add(o BannedCounts) {
@@ -167,96 +278,99 @@ func (c *BannedCounts) add(o BannedCounts) {
 }
 
 // findBanned reads q for the names, titles and queries rules.IsBanned matches,
-// and adds the refused releases. A release's probed path is judged apart from
-// its files: counted among them it could take them past rules.MaxText, and a
-// TooLong release is not banned.
+// and adds the refused releases.
 func findBanned(ctx context.Context, q querier) (bannedRows, error) {
-	found := bannedRows{hashes: map[Hash]bool{}}
-	tooLong := map[Hash]bool{}
-	err := eachBatched(ctx, q, `SELECT id, infohash, name, (SELECT json_group_array(path) FROM torrent_files WHERE torrent_id = t.id),
-			(SELECT path FROM probe_releases WHERE torrent_id = t.id)
-		FROM torrent_releases t WHERE id > ? ORDER BY id LIMIT ?`, func(rows *sql.Rows) (int64, error) {
-		var id int64
-		var b, list []byte
-		var name string
-		var probed sql.NullString
-		if err := rows.Scan(&id, &b, &name, &list, &probed); err != nil {
-			return id, err
-		}
-		var paths []string
-		if err := json.Unmarshal(list, &paths); err != nil {
-			return id, err
-		}
-		files := make([]rules.File, len(paths))
-		for i, p := range paths {
-			files[i].Path = p
-		}
-		switch rules.Judge(name, files).Reason() {
-		case rules.Banned:
-			found.hashes[Hash(b)] = true
-		case rules.TooLong:
-			tooLong[Hash(b)] = true
-		default:
-			if rules.IsBanned(probed.String) {
-				found.hashes[Hash(b)] = true
-			}
-		}
-		return id, nil
-	})
-	if err != nil {
+	found := newBannedRows()
+	const batch = "id > ? ORDER BY id LIMIT ?"
+	if err := eachBatched(ctx, q, releaseNames+batch, found.release); err != nil {
 		return found, err
 	}
-	if err := findJournaled(ctx, q, &found, tooLong); err != nil {
+	if err := eachBatched(ctx, q, entryNames+batch, found.entry); err != nil {
 		return found, err
 	}
-	err = eachOn(ctx, q, func(rows *sql.Rows) error {
-		var id int64
-		var b []byte
-		var title string
-		if err := rows.Scan(&id, &b, &title); err != nil || !rules.IsBanned(title) {
+	for _, titles := range []string{listingTitles, eventTitles} {
+		if err := eachOn(ctx, q, func(rows *sql.Rows) error {
+			_, err := found.title(rows)
 			return err
+		}, titles+"true"); err != nil {
+			return found, err
 		}
-		if len(b) == len(Hash{}) {
-			found.hashes[Hash(b)] = true
-		} else {
-			found.events = append(found.events, id)
-		}
-		return nil
-	}, `SELECT 0, infohash, title FROM torznab_listings
-		UNION ALL SELECT id, infohash, title FROM arr_events WHERE title IS NOT NULL`)
-	if err != nil {
-		return found, err
 	}
 	if err := addRefused(ctx, q, found); err != nil {
 		return found, err
 	}
 	// The whole journal of a banned torrent goes with it.
 	found.queried = slices.DeleteFunc(found.queried, func(e queriedEntry) bool { return found.hashes[e.hash] })
-	return found, findTMDB(ctx, q, &found)
+	err := findTMDB(ctx, q, &found)
+	return found, err
 }
 
-// findJournaled adds to found the infohashes the journal of q has a banned
-// name of, and the entries with a banned search query.
-func findJournaled(ctx context.Context, q querier, found *bannedRows, tooLong map[Hash]bool) error {
-	return eachBatched(ctx, q, `SELECT id, infohash, json_extract(detail, '$.name'), json_extract(detail, '$.title'),
-			json_extract(detail, '$.path'), json_extract(detail, '$.query')
-		FROM torrent_journal WHERE id > ? ORDER BY id LIMIT ?`, func(rows *sql.Rows) (int64, error) {
-		var id int64
-		var b []byte
-		var name, title, path, query sql.NullString
-		if err := rows.Scan(&id, &b, &name, &title, &path, &query); err != nil {
-			return id, err
+// release adds a row of releaseNames, and returns its ID. The probed path is
+// judged apart from the files: counted among them it could take them past
+// rules.MaxText, and a TooLong release is not banned.
+func (f *bannedRows) release(rows *sql.Rows) (int64, error) {
+	var id int64
+	var b, list []byte
+	var name string
+	var probed sql.NullString
+	if err := rows.Scan(&id, &b, &name, &list, &probed); err != nil {
+		return id, err
+	}
+	var paths []string
+	if err := json.Unmarshal(list, &paths); err != nil {
+		return id, err
+	}
+	files := make([]rules.File, len(paths))
+	for i, p := range paths {
+		files[i].Path = p
+	}
+	switch rules.Judge(name, files).Reason() {
+	case rules.Banned:
+		f.hashes[Hash(b)] = true
+	case rules.TooLong:
+		f.tooLong[Hash(b)] = true
+	default:
+		if rules.IsBanned(probed.String) {
+			f.hashes[Hash(b)] = true
 		}
-		// Of a name that is too long the journal keeps the beginning.
-		own := !tooLong[Hash(b)] && (rules.IsBanned(name.String) || rules.IsBanned(path.String))
-		if own || rules.IsBanned(title.String) {
-			found.hashes[Hash(b)] = true
-		}
-		if rules.IsBanned(query.String) {
-			found.queried = append(found.queried, queriedEntry{id, Hash(b)})
-		}
-		return id, nil
-	})
+	}
+	return id, nil
+}
+
+// entry adds a row of entryNames, whose release was added before it, and
+// returns its ID.
+func (f *bannedRows) entry(rows *sql.Rows) (int64, error) {
+	var id int64
+	var b []byte
+	var name, title, path, query sql.NullString
+	if err := rows.Scan(&id, &b, &name, &title, &path, &query); err != nil {
+		return id, err
+	}
+	// Of a name that is too long the journal keeps the beginning.
+	own := !f.tooLong[Hash(b)] && (rules.IsBanned(name.String) || rules.IsBanned(path.String))
+	if own || rules.IsBanned(title.String) {
+		f.hashes[Hash(b)] = true
+	}
+	if rules.IsBanned(query.String) {
+		f.queried = append(f.queried, queriedEntry{id, Hash(b)})
+	}
+	return id, nil
+}
+
+// title adds a row of listingTitles or eventTitles, and returns its ID.
+func (f *bannedRows) title(rows *sql.Rows) (int64, error) {
+	var id int64
+	var b []byte
+	var title string
+	if err := rows.Scan(&id, &b, &title); err != nil || !rules.IsBanned(title) {
+		return id, err
+	}
+	if len(b) == len(Hash{}) {
+		f.hashes[Hash(b)] = true
+	} else {
+		f.events = append(f.events, id)
+	}
+	return id, nil
 }
 
 // findTMDB adds to found the recorded TMDB searches with a banned query, and
@@ -323,46 +437,27 @@ func addRefused(ctx context.Context, q querier, found bannedRows) error {
 	}, "SELECT t.infohash FROM ingest_refused r JOIN torrent_releases t ON t.infohash = r.infohash WHERE r.version = ?", rules.BannedVersion)
 }
 
-func countBanned(ctx context.Context, q querier, found bannedRows) (BannedCounts, error) {
-	c := BannedCounts{Torrents: len(found.hashes), Events: len(found.events), Journal: len(found.queried),
-		Searches: len(found.searches), Matches: len(found.matches)}
+// countBanned counts found, and what is stored of each of its torrents.
+func countBanned(ctx context.Context, q querier, found bannedRows) (BannedCounts, map[Hash]BannedCounts, error) {
+	c := BannedCounts{Events: len(found.events), Journal: len(found.queried), Searches: len(found.searches), Matches: len(found.matches)}
+	each := make(map[Hash]BannedCounts, len(found.hashes))
 	for h := range found.hashes {
+		one := BannedCounts{Torrents: 1}
 		err := eachOn(ctx, q, func(rows *sql.Rows) error {
-			var releases, listings, events, journal int
-			var probed, downloaded bool
-			if err := rows.Scan(&releases, &listings, &events, &journal, &probed, &downloaded); err != nil {
-				return err
-			}
-			c.Releases += releases
-			c.Listings += listings
-			c.Events += events
-			c.Journal += journal
-			if probed {
-				c.Probed++
-			}
-			if downloaded {
-				c.Downloaded++
-			}
-			return nil
-		}, `SELECT
-			(SELECT count(*) FROM torrent_releases WHERE infohash = ?1),
-			(SELECT count(*) FROM torznab_listings WHERE infohash = ?1),
-			(SELECT count(*) FROM arr_events WHERE infohash = ?1),
-			(SELECT count(*) FROM torrent_journal WHERE infohash = ?1),
-			EXISTS (SELECT 1 FROM torrent_journal WHERE infohash = ?1 AND kind IN ('`+JournalProbeLeased+`', '`+JournalProbed+`'))
-				OR EXISTS (SELECT 1 FROM torrent_releases t JOIN probe_releases p ON p.torrent_id = t.id WHERE t.infohash = ?1 AND p.probed_at IS NOT NULL),
-			EXISTS (SELECT 1 FROM torrent_journal WHERE infohash = ?1 AND kind = '`+JournalProbed+`' AND json_extract(detail, '$.downloaded') > 0)
-				OR EXISTS (SELECT 1 FROM torrent_releases t JOIN probe_releases p ON p.torrent_id = t.id WHERE t.infohash = ?1 AND p.downloaded > 0)`, h[:])
+			return rows.Scan(&one.Releases, &one.Listings, &one.Events, &one.Journal, &one.Probed, &one.Downloaded)
+		}, bannedOfHash, h[:])
 		if err != nil {
-			return c, fmt.Errorf("count: %w", err)
+			return c, nil, fmt.Errorf("count: %w", err)
 		}
+		c.add(one)
+		each[h] = one
 	}
-	return c, nil
+	return c, each, nil
 }
 
-// removeBanned deletes what the store holds of h, with the match of its
-// title key when no other release has it, and refuses h.
-func removeBanned(ctx context.Context, tx *sql.Tx, h Hash, at time.Time) error {
+// remove deletes what the store holds of h, with the match of its title key
+// when no other release has it, and refuses h. It adds what it deleted to c.
+func (c *BannedCounts) remove(ctx context.Context, tx *sql.Tx, h Hash, at time.Time) error {
 	var id int64
 	var key sql.NullString
 	err := tx.QueryRowContext(ctx, "SELECT id, title_key FROM torrent_releases WHERE infohash = ?", h[:]).Scan(&id, &key)
@@ -375,19 +470,29 @@ func removeBanned(ctx context.Context, tx *sql.Tx, h Hash, at time.Time) error {
 				return err
 			}
 		}
+		c.Releases++
 		if _, err := tx.ExecContext(ctx, `DELETE FROM tmdb_matches WHERE title_key = ?1
 			AND NOT EXISTS (SELECT 1 FROM torrent_releases WHERE title_key = ?1)`, key); err != nil {
 			return err
 		}
 	}
-	for _, stmt := range []string{
-		"DELETE FROM torznab_listings WHERE infohash = ?",
-		"DELETE FROM arr_events WHERE infohash = ?",
-		"DELETE FROM torrent_journal WHERE infohash = ?",
+	for _, d := range []struct {
+		stmt  string
+		count *int
+	}{
+		{"DELETE FROM torznab_listings WHERE infohash = ?", &c.Listings},
+		{"DELETE FROM arr_events WHERE infohash = ?", &c.Events},
+		{"DELETE FROM torrent_journal WHERE infohash = ?", &c.Journal},
 	} {
-		if _, err := tx.ExecContext(ctx, stmt, h[:]); err != nil {
+		res, err := tx.ExecContext(ctx, d.stmt, h[:])
+		if err != nil {
 			return err
 		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		*d.count += int(n)
 	}
 	_, err = refuse(ctx, tx, h, rules.BannedVersion, at)
 	return err

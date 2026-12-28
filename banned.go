@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,8 @@ type bannedConfig struct {
 	db, seeds string
 	// free replaces freeRoom; nil keeps it.
 	free func(dir string) (int64, error)
+	// logWait is store.Options.LogWait.
+	logWait time.Duration
 }
 
 // runBanned counts, or with -remove-banned removes, the banned torrents of
@@ -73,10 +76,11 @@ func removeBanned(ctx context.Context, cfg bannedConfig, log *slog.Logger) error
 		return kept(err)
 	}
 	defer db.Close()
-	s, err := store.New(ctx, db, store.Options{})
+	s, err := store.New(ctx, db, store.Options{LogWait: cfg.logWait})
 	if err != nil {
 		return kept(err)
 	}
+	log.Info("emptying the -wal of the database; its readers are waited for", "up_to", cmp.Or(cfg.logWait, store.DefaultLogWait))
 	if err := s.EmptyLog(ctx); err != nil {
 		return kept(fmt.Errorf("nothing deleted: %w", err))
 	}
@@ -84,6 +88,7 @@ func removeBanned(ctx context.Context, cfg bannedConfig, log *slog.Logger) error
 	if err != nil {
 		return kept(fmt.Errorf("nothing deleted: %w", err))
 	}
+	log.Info("reading every stored name, also after a removal that was cut short: what that one found may be banned no longer")
 	counts, err := s.RemoveBanned(ctx, time.Now(), func(c store.BannedCounts) {
 		log.Info("to be removed from the database, journal entries included, for good", removedAttrs(c)...)
 	}, room)

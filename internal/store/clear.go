@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"modernc.org/sqlite"
@@ -15,10 +16,24 @@ const (
 	// clearWait is how long ClearDeleted waits for the write lock, which
 	// another writer of the database holds for moments at a time.
 	clearWait = 10 * time.Minute
-	// logWait is the default of Store.logWait: every write waits while the
-	// log is being emptied, so it is short.
-	logWait = 30 * time.Second
+	// firstTry and logTry are the shortest and the longest one try to empty the
+	// log waits for readers. Every write waits meanwhile, and the API gives the
+	// result of a fetch or a probe 5 seconds to be stored: SQLite can take a
+	// fifth longer than it is told, and copying logTail comes on top.
+	firstTry = time.Second
+	logTry   = 3500 * time.Millisecond
+	// logTail is the most frames of the log a try copies while writes wait.
+	logTail = 4096
+	// holdLimit is how long the transactions of a long job may follow each
+	// other without a pause of letIn.
+	holdLimit = time.Second
+	// letIn is longer than the 100 ms after which SQLite's waiting writer
+	// looks for the lock again.
+	letIn = 150 * time.Millisecond
 )
+
+// DefaultLogWait is the default of Options.LogWait.
+const DefaultLogWait = 15 * time.Minute
 
 // ErrLogHeld is returned by EmptyLog and ClearDeleted when a reader of the
 // database kept the write-ahead log, which so still has old pages, of what was
@@ -32,34 +47,30 @@ var ErrNoRoom = errors.New("too little free room left, which a reader of the dat
 // noRoom adds ErrNoRoom to an err that is SQLite's for a full disk.
 func noRoom(err error) error {
 	var e *sqlite.Error
-	if errors.As(err, &e) && (e.Code() == sqlite3.SQLITE_FULL || e.Code() == sqlite3.SQLITE_IOERR_SHMSIZE) {
+	if !errors.Is(err, ErrNoRoom) && errors.As(err, &e) && (e.Code() == sqlite3.SQLITE_FULL || e.Code() == sqlite3.SQLITE_IOERR_SHMSIZE) {
 		return fmt.Errorf("%w: %w", ErrNoRoom, err)
 	}
 	return err
 }
 
 // EmptyLog writes the write-ahead log back to the database and truncates it to
-// nothing, or returns ErrLogHeld when a reader keeps it or would keep what is
-// written next. Its two waits for readers end before the 10 seconds after which
-// another process's write fails.
+// nothing, or returns ErrLogHeld when readers kept it, or would keep what is
+// written next, for all of Options.LogWait. It holds writes back for about
+// logTry at a time at most, and lets them through for at least twice as long in
+// between. A try has to outlast the reads that were running when it began and
+// then those begun meanwhile, so beside long reads that overlap without end all
+// can fail.
 func (s *Store) EmptyLog(ctx context.Context) error {
 	return s.onWriter(ctx, func(conn *sql.Conn) error {
-		if err := s.tryEmptyLog(ctx, conn); err != nil {
+		e := s.emptier(conn, s.logWait)
+		if err := e.need(ctx); err != nil {
 			return err
 		}
 		if err := writePage(ctx, conn); err != nil {
 			return err
 		}
-		return s.tryEmptyLog(ctx, conn)
+		return e.need(ctx)
 	})
-}
-
-func (s *Store) tryEmptyLog(ctx context.Context, conn *sql.Conn) error {
-	empty, err := emptyLog(ctx, conn, s.logWait/10)
-	if err == nil && !empty {
-		err = ErrLogHeld
-	}
-	return err
 }
 
 // writePage commits a page that changes nothing. A checkpoint with no page to
@@ -111,11 +122,12 @@ func (s *Store) ClearNeed(ctx context.Context) (beside, temp int64, err error) {
 }
 
 // ClearDeleted rewrites the database so that its files keep nothing of what
-// was deleted from it: it optimizes the full-text index of releases, which
-// otherwise keeps their words, vacuums and empties the -wal. Other writers
-// wait meanwhile. It returns how many rows of the index mark deleted releases
-// afterwards, 0 unless releases were deleted while it ran. A run that was cut
-// short, or returned ErrLogHeld or ErrNoRoom, is run again.
+// was deleted from it before: it optimizes the full-text index of releases,
+// which otherwise keeps their words, vacuums and empties the -wal. Other
+// writers wait for all of the optimize and all of the VACUUM, and for the rest
+// as beside EmptyLog. It returns how many rows of the index mark deleted
+// releases afterwards, 0 unless releases were deleted while it ran. A run that
+// was cut short, or returned ErrLogHeld or ErrNoRoom, is run again.
 func (s *Store) ClearDeleted(ctx context.Context) (tombstones int64, err error) {
 	err = s.onWriter(ctx, func(conn *sql.Conn) error {
 		var err error
@@ -129,12 +141,12 @@ func (s *Store) clearDeleted(ctx context.Context, conn *sql.Conn) (tombstones in
 	if err := waitFor(ctx, conn, clearWait); err != nil {
 		return 0, err
 	}
-	if _, err := conn.ExecContext(ctx, "INSERT INTO torrent_releases_fts (torrent_releases_fts) VALUES ('optimize')"); err != nil {
+	if err := clearIndex(ctx, conn); err != nil {
 		return 0, fmt.Errorf("optimize: %w", err)
 	}
 	// Emptied first, the log does not hold the old index and the copy at once.
-	// ClearNeed counts both, so a reader is not waited out here.
-	if _, err := emptyLog(ctx, conn, s.logWait/10); err != nil {
+	// ClearNeed counts both, so readers are not waited out here.
+	if _, err := s.emptier(conn, s.logWait/10).empty(ctx); err != nil {
 		return 0, err
 	}
 	if err := waitFor(ctx, conn, clearWait); err != nil {
@@ -143,18 +155,75 @@ func (s *Store) clearDeleted(ctx context.Context, conn *sql.Conn) (tombstones in
 	if _, err := conn.ExecContext(ctx, "VACUUM"); err != nil {
 		return 0, fmt.Errorf("vacuum: %w", err)
 	}
-	empty, err := emptyLog(ctx, conn, s.logWait)
+	empty, err := s.emptier(conn, s.logWait).empty(ctx)
 	if err != nil {
 		return 0, err
 	}
+	tombstones, err = countTombstones(ctx, conn)
+	if err == nil && !empty {
+		err = ErrLogHeld
+	}
+	return tombstones, err
+}
+
+// countTombstones counts the rows of the full-text index that mark deleted
+// releases. A mark goes when all that the index has of its release is merged
+// away, so at 0 the index has no word of a release deleted before.
+func countTombstones(ctx context.Context, q querier) (n int64, err error) {
 	// The rows of a tombstone page have the IDs from 1<<52 up.
-	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM torrent_releases_fts_data WHERE id >= (1 << 52)").Scan(&tombstones); err != nil {
+	if err := eachOn(ctx, q, func(rows *sql.Rows) error { return rows.Scan(&n) },
+		"SELECT count(*) FROM torrent_releases_fts_data WHERE id >= (1 << 52)"); err != nil {
 		return 0, fmt.Errorf("tombstones: %w", err)
 	}
-	if !empty {
-		return tombstones, ErrLogHeld
+	return n, nil
+}
+
+// clearIndex rids the full-text index of the words of every release deleted
+// before it, in one transaction. An 'optimize' that finds a merge under way
+// only ends that, and what the merge had written of a release deleted since
+// stays, with its mark: the next one merges it away.
+func clearIndex(ctx context.Context, conn *sql.Conn) error {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return tombstones, nil
+	defer func() { _ = tx.Rollback() }()
+	for range 2 {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO torrent_releases_fts (torrent_releases_fts) VALUES ('optimize')"); err != nil {
+			return err
+		}
+		if n, err := countTombstones(ctx, tx); err != nil {
+			return err
+		} else if n == 0 {
+			break
+		}
+	}
+	return tx.Commit()
+}
+
+// breather lets the writers of other processes in between the transactions of
+// a long job, which could otherwise miss every gap until they time out.
+type breather struct {
+	// held is how long the transactions since the last pause took.
+	held time.Duration
+}
+
+// breathe is called before each transaction, and pauses once held is holdLimit.
+func (b *breather) breathe(ctx context.Context) error {
+	if b.held < holdLimit {
+		return nil
+	}
+	b.held = 0
+	return pause(ctx, letIn)
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 // waitFor sets how long a statement of conn waits for a lock.
@@ -163,15 +232,66 @@ func waitFor(ctx context.Context, conn *sql.Conn, d time.Duration) error {
 	return err
 }
 
-// emptyLog truncates the write-ahead log to nothing, and reports false when a
-// reader or a writer kept it for all of wait. Writers wait meanwhile.
-func emptyLog(ctx context.Context, conn *sql.Conn, wait time.Duration) (bool, error) {
-	if err := waitFor(ctx, conn, wait); err != nil {
-		return false, err
+// emptier empties the write-ahead log beside readers.
+type emptier struct {
+	conn     *sql.Conn
+	deadline time.Time
+	// try is how long the next try waits.
+	try time.Duration
+}
+
+func (s *Store) emptier(conn *sql.Conn, wait time.Duration) *emptier {
+	return &emptier{conn, time.Now().Add(wait), firstTry}
+}
+
+// need is empty, with ErrLogHeld for false.
+func (e *emptier) need(ctx context.Context) error {
+	empty, err := e.empty(ctx)
+	if err == nil && !empty {
+		err = ErrLogHeld
 	}
-	var busy, frames, backfilled int
-	if err := conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &backfilled); err != nil {
-		return false, fmt.Errorf("checkpoint: %w", err)
+	return err
+}
+
+// empty truncates the log to nothing, and reports false when readers or a
+// writer kept it until the deadline. It tries at least once, and before the
+// next try, or after one that succeeds, lets writes through for at least twice
+// as long as a try holds them.
+func (e *emptier) empty(ctx context.Context) (bool, error) {
+	for ; ; e.try = min(2*e.try, logTry) {
+		// Copies what it can without holding writes back.
+		busy, tail, err := checkpoint(ctx, e.conn, "PASSIVE")
+		if err != nil {
+			return false, err
+		}
+		if !busy && tail <= logTail {
+			if err := waitFor(ctx, e.conn, max(0, min(e.try, time.Until(e.deadline)))); err != nil {
+				return false, err
+			}
+			start := time.Now()
+			if busy, _, err = checkpoint(ctx, e.conn, "TRUNCATE"); err != nil {
+				return false, err
+			}
+			if !busy {
+				return true, pause(ctx, 2*time.Since(start))
+			}
+		}
+		if time.Until(e.deadline) <= 3*e.try {
+			return false, nil
+		}
+		// At random, or the tries could keep step with reads that recur.
+		if err := pause(ctx, 2*e.try+rand.N(e.try)); err != nil {
+			return false, err
+		}
 	}
-	return busy == 0, nil
+}
+
+// checkpoint runs a wal_checkpoint of mode, and returns whether a lock stopped
+// it and how many frames of the log it left to copy.
+func checkpoint(ctx context.Context, conn *sql.Conn, mode string) (busy bool, tail int, err error) {
+	var frames, copied int
+	if err := conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint("+mode+")").Scan(&busy, &frames, &copied); err != nil {
+		return false, 0, fmt.Errorf("checkpoint: %w", err)
+	}
+	return busy, frames - copied, nil
 }

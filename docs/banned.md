@@ -103,15 +103,18 @@ Before you begin:
   database. Without it `-remove-banned` deletes nothing.
 - Stop Litestream (`api.litestream.enabled`), if it replicates the database.
   While it or another reader holds the `-wal`, `-remove-banned` deletes nothing.
-- sniffarr can keep running, and its searches keep answering. It cannot write
-  while the database is [cleared](#what-clearing-does-to-a-running-sniffarr),
-  which takes the longer the larger the database: minutes, for some
-  gigabytes.
-- The command first reads every stored release, which takes longer than the
-  rest. Run it where the session stays open that long.
+- Stop the API for the run, if you can. The removal works beside a running one
+  too, whose searches keep answering, but its writes
+  [wait](#what-a-removal-does-to-a-running-sniffarr) for seconds at a time, and
+  twice for much longer: while the full-text index is optimized, and while the
+  database is rewritten. On a large database, of some gigabytes, that is
+  minutes, and writes fail meanwhile.
+- The command first waits for the readers of the database, for up to 15
+  minutes, and then reads every stored name, which takes minutes for a million
+  releases. Run it where the session stays open that long.
 
-In the pods of the Helm chart, the database first, then the seed directory of
-every probe pod:
+In the pods of the Helm chart, beside the running API, the database first, then
+the seed directory of every probe pod:
 
 ```shell
 kubectl exec sniffarr-api-0 -c api -- /proc/1/exe -remove-banned
@@ -154,14 +157,16 @@ The command logs counts, and never a name or a query:
 
 | Line                                          | Says                                                                  |
 | --------------------------------------------- | --------------------------------------------------------------------- |
+| `emptying the -wal of the database; …`        | it waits for readers, for no longer than `up_to`, in nanoseconds      |
 | `free room needed to clear the deleted names` | `need_bytes` and `free_bytes` by file system; clearing asks again     |
-| `to be removed from the database, …`          | what it is about to delete                                            |
+| `reading every stored name, …`                | it looks for what is banned, which takes minutes                      |
+| `to be removed from the database, …`          | what it is about to delete, unless the rule no longer matches it then |
 | `removed from the database`                   | what it deleted, also when an error stopped it partway                |
 | `tombstones left in the full-text index`      | `tombstones`, the pages of the index that still mark deleted releases |
 
-The removal is done when the command succeeds with `tombstones=0`, and
-`-count-banned` then counts `0` everywhere. `tombstones` above `0` means
-releases were deleted while it ran, as by retention. sniffarr records the
+The removal is done when the command succeeds: every name it deleted is then
+cleared, and `-count-banned` counts `0` everywhere. `tombstones` above `0` means
+sniffarr deleted releases while it ran, as by retention. sniffarr records the
 queries it is asked whatever the rule says, so `searches` and `journal` count
 above `0` again once such a query is asked.
 
@@ -170,10 +175,15 @@ left, and clears the database also when nothing is left to delete. Given both a
 database and a seed directory, it deletes from the seed directory only when the
 database's part succeeded.
 
-`the -wal still holds old pages` means a reader of the database kept the
-`-wal`: after `nothing deleted` nothing was, and else the `-wal` has deleted
-names in it. Run `-remove-banned` again. If the error comes back, stop the
-reader first: Litestream keeps the `-wal` for as long as it replicates.
+The next run reads every name again and rewrites the database again. It keeps
+no list of what the last one found, some of which may be banned no longer.
+
+`the -wal still holds old pages` means readers of the database kept the `-wal`
+for 15 minutes: after `nothing deleted` nothing was, and else the `-wal` has
+deleted names in it. Run `-remove-banned` again. If the error comes back, stop
+the reader first: Litestream keeps the `-wal` for as long as it replicates, and
+reads that [overlap without end](#what-a-removal-does-to-a-running-sniffarr) can
+keep it too.
 
 `too little free room left` can come of a reader too, one that began after the
 command did: the `-wal` grows for as long as it reads. The command stops before
@@ -196,9 +206,22 @@ and else its working directory. In the Helm chart it is `/tmp`, an `emptyDir`
 on the pod's node. In the container of the Compose guide it is the working
 directory, in the container's own layer.
 
-## What clearing does to a running sniffarr
+## What a removal does to a running sniffarr
 
-Writes wait while the database is cleared, and one that waits too long fails.
+Writes wait. The result of a fetch or a probe fails after 5 seconds, any other
+write after 10:
+
+- While the `-wal` is emptied, before the deletion and around the rewrite, for
+  up to about 4 seconds at a time, with at least twice that between. That has to
+  outlast the reads that are running and those that begin meanwhile. Beside
+  reads that overlap without end it takes more tries the longer they are, and
+  from about 2.5 seconds each it may never succeed.
+- While names are deleted, for about a second at a time.
+- While the full-text index is optimized, for all of it.
+- While `VACUUM` rewrites the database, for all of it.
+
+The last two take minutes on a large database, and writes fail meanwhile.
+
 What the sniffers and fetchers send is kept or done again:
 
 - Sightings are still taken in, and wait in the API's stream, for up to 24

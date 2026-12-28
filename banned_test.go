@@ -47,10 +47,14 @@ func storeBanned(t *testing.T, db *database.DB, s *store.Store) {
 	require.NoError(t, err)
 }
 
+// shortWait is what a test with a reader that never lets go waits for it.
+const shortWait = 100 * time.Millisecond
+
 func runWith(t *testing.T, flag, path, seeds string) (string, error) {
 	t.Helper()
 	cfg, err := load([]string{flag, "-probe-dir", seeds}, env("SNIFFARR_DB", path), io.Discard)
 	require.NoError(t, err)
+	cfg.banned.logWait = shortWait
 	var log bytes.Buffer
 	err = run(context.Background(), cfg, slog.New(slog.NewTextHandler(&log, nil)))
 	require.False(t, strings.Contains(log.String(), "Holiday"), "counts alone")
@@ -271,6 +275,7 @@ func TestRunBannedAgainOnceTheLogIsLetGo(t *testing.T) {
 		cfg, err := load([]string{"-remove-banned"}, env("SNIFFARR_DB", path), io.Discard)
 		require.NoError(t, err)
 		cfg.banned.free = func(string) (int64, error) { return disk - used(), nil }
+		cfg.banned.logWait = shortWait
 		return run(ctx, cfg, slog.New(slog.DiscardHandler))
 	}
 
@@ -309,6 +314,7 @@ func TestRunBannedLogGrows(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, err := load([]string{"-remove-banned"}, env("SNIFFARR_DB", path), io.Discard)
 			require.NoError(t, err)
+			cfg.banned.logWait = shortWait
 			release := func() {}
 			asked := 0
 			cfg.banned.free = func(string) (int64, error) {
@@ -362,4 +368,58 @@ func TestRunBannedSearches(t *testing.T) {
 		require.Contains(t, log, tt.want)
 		require.NotContains(t, strings.ToLower(log), query)
 	}
+}
+
+// A removal cut short is finished by the next run.
+func TestRunBannedAfterOneCutShort(t *testing.T) {
+	path, db, s := bannedDB(t)
+	storeBanned(t, db, s)
+	cfg, err := load([]string{"-remove-banned"}, env("SNIFFARR_DB", path), io.Discard)
+	require.NoError(t, err)
+	asked := 0
+	cfg.banned.free = func(string) (int64, error) {
+		if asked++; asked > 1 {
+			return 1, nil
+		}
+		return 1 << 40, nil
+	}
+	require.ErrorIs(t, run(context.Background(), cfg, slog.New(slog.DiscardHandler)), store.ErrNoRoom)
+	for _, removed := range []string{"torrents=1 releases=1", "torrents=0 releases=0"} {
+		log, err := runWith(t, "-remove-banned", path, "")
+		require.NoError(t, err)
+		require.Contains(t, log, `msg="removed from the database" `+removed)
+	}
+}
+
+// A run after one held at its end asks for the free room before it deletes.
+func TestNothingDeletedWithoutRoomAfterAHeldRun(t *testing.T) {
+	ctx := context.Background()
+	path, db, s := bannedDB(t)
+	t.Setenv("SQLITE_TMPDIR", t.TempDir())
+	storeBanned(t, db, s)
+	remove := func(free func(string) (int64, error)) (string, error) {
+		cfg, err := load([]string{"-remove-banned"}, env("SNIFFARR_DB", path), io.Discard)
+		require.NoError(t, err)
+		cfg.banned.logWait = shortWait
+		cfg.banned.free = free
+		var log bytes.Buffer
+		err = run(ctx, cfg, slog.New(slog.NewTextHandler(&log, nil)))
+		return log.String(), err
+	}
+	// A reader comes once the run is deleting, so its end is held.
+	release, asked := func() {}, 0
+	_, err := remove(func(string) (int64, error) {
+		if asked++; asked == 2 {
+			release = hold(t, db)
+		}
+		return 1 << 40, nil
+	})
+	require.ErrorIs(t, err, store.ErrLogHeld)
+	release()
+
+	_, err = s.RecordSearch(ctx, store.TypeMovie, strings.ToLower(rulestest.BannedName()), nil, time.Now())
+	require.NoError(t, err)
+	log, err := remove(func(string) (int64, error) { return 1, nil })
+	require.ErrorContains(t, err, "not enough free room")
+	require.NotContains(t, log, `msg="removed from`, "nothing is deleted without the room")
 }

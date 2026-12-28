@@ -31,7 +31,6 @@ linters:
       - {linters: [gocognit], path: '^internal/sniff/sniff_test\.go$', text: 'func `\(\*fakeIngest\)\.Fetch` is'}
       - {linters: [gocognit], path: '^internal/sources/poller\.go$', text: 'func `\(\*Poller\)\.Round` is'}
       - {linters: [gocognit], path: '^internal/store/arr_events\.go$', text: 'func `\(\*Store\)\.RecordArr` is'}
-      - {linters: [gocognit], path: '^internal/store/banned\.go$', text: 'func `findBanned` is'}
       - {linters: [gocognit], path: '^internal/store/journal\.go$', text: 'func `Detail` is'}
       - {linters: [gocognit], path: '^internal/store/probe\.go$', text: 'func `\(\*Store\)\.ProbeDone` is'}
       - {linters: [gocognit], path: '^internal/store/store\.go$', text: 'func `\(\*Store\)\.sweep` is'}

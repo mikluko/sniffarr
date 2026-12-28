@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `-remove-banned` leaves what the rule no longer matches by the time it is to be deleted.
+
+### Fixed
+
+- `-count-banned` and `-remove-banned` no longer read every journaled probe for each banned infohash, which took hours on a large database and held writes back meanwhile.
+- `-remove-banned` waits for the readers of the database for up to 15 minutes, in tries of seconds that let writes through in between, instead of giving up after 3 seconds.
+- `-remove-banned` clears every name it deleted from the full-text index in one run. It could leave some, with `tombstones` above `0`, when SQLite had begun to merge the index.
+
 ## [0.50.1] - 2026-12-27
 
 ### Fixed

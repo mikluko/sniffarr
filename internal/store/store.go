@@ -45,6 +45,9 @@ type Options struct {
 	TMDB bool
 	// Meter records the store's metrics; the global MeterProvider when nil.
 	Meter metric.MeterProvider
+	// LogWait is how long EmptyLog and ClearDeleted each try to empty the
+	// write-ahead log beside readers; DefaultLogWait.
+	LogWait time.Duration
 }
 
 // Store keeps its tables in a shared database. It is safe for concurrent
@@ -57,8 +60,7 @@ type Store struct {
 	journalDeleted metric.Int64Counter
 	// backfillBatch is the most rows one Backfill transaction updates.
 	backfillBatch int
-	// logWait is how long ClearDeleted waits for the readers to let go of
-	// the write-ahead log.
+	// logWait is Options.LogWait.
 	logWait time.Duration
 
 	keyMu  sync.Mutex
@@ -94,6 +96,9 @@ func New(ctx context.Context, db *database.DB, opts Options) (*Store, error) {
 	if opts.Meter == nil {
 		opts.Meter = otel.GetMeterProvider()
 	}
+	if opts.LogWait <= 0 {
+		opts.LogWait = DefaultLogWait
+	}
 	if err := migrate(ctx, db); err != nil {
 		return nil, err
 	}
@@ -108,7 +113,7 @@ func New(ctx context.Context, db *database.DB, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, w: db.W, r: db.R, opts: opts, deleted: deleted, journalDeleted: journalDeleted, backfillBatch: backfillBatch, logWait: logWait}
+	s := &Store{db: db, w: db.W, r: db.R, opts: opts, deleted: deleted, journalDeleted: journalDeleted, backfillBatch: backfillBatch, logWait: opts.LogWait}
 	dead, err := m.Int64ObservableGauge("sniffarr.queue.dead", metric.WithUnit("{infohash}"),
 		metric.WithDescription("Infohashes kept out of the queue after their last failed attempt."))
 	if err != nil {
