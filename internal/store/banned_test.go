@@ -225,10 +225,14 @@ func TestCountAndRemoveBanned(t *testing.T) {
 	planted(t, s, "UPDATE arr_events SET title = ?")
 
 	counts := func() BannedCounts {
-		c, err := CountBanned(ctx, path)
+		c, err := CountBanned(ctx, path, nil)
 		require.NoError(t, err)
 		return c
 	}
+	var progress BannedProgress
+	_, err := CountBanned(ctx, path, &progress)
+	require.NoError(t, err)
+	requireRead(t, &progress, 3)
 	before := counts()
 	require.Positive(t, before.Journal)
 	journaled := before.Journal
@@ -240,7 +244,7 @@ func TestCountAndRemoveBanned(t *testing.T) {
 	removed, err := s.RemoveBanned(ctx, t0, func(c BannedCounts) {
 		planned = c
 		require.Equal(t, c, counts(), "nothing is deleted yet")
-	}, nil)
+	}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, planned, removed)
 	require.Equal(t, journaled, removed.Journal)
@@ -253,8 +257,18 @@ func TestCountAndRemoveBanned(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, hs[3:], hashes(left))
 
-	_, err = CountBanned(ctx, filepath.Join(t.TempDir(), "absent.db"))
+	_, err = CountBanned(ctx, filepath.Join(t.TempDir(), "absent.db"), nil)
 	require.Error(t, err)
+}
+
+// requireRead fails the test unless p tells of a search that has read every
+// name it counted and counted what is stored of n torrents.
+func requireRead(t *testing.T, p *BannedProgress, n int64) {
+	t.Helper()
+	require.Positive(t, p.Stored.Load())
+	require.Equal(t, p.Stored.Load(), p.Read.Load(), "names read")
+	require.Equal(t, n, p.Torrents.Load())
+	require.Equal(t, n, p.Counted.Load())
 }
 
 // A release refused for a name the store does not hold is banned all the
@@ -273,11 +287,11 @@ func TestBannedRefused(t *testing.T) {
 	require.NoError(t, err)
 	insertProbeable(t, s, 3, "Heat.1995", 8, "Heat.1995.mkv")
 
-	c, err := CountBanned(ctx, path)
+	c, err := CountBanned(ctx, path, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, c.Torrents, "stored ones, rejected as banned")
 	require.Equal(t, 1, c.Releases)
-	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
+	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, c, removed)
 	left, err := s.Search(ctx, Query{Limit: 10})
@@ -313,10 +327,10 @@ func TestRefusedByAnotherVersion(t *testing.T) {
 
 	insertProbeable(t, s, 1, "Heat.1995", 9, "Heat.1995.mkv")
 	require.Equal(t, []Hash{hash(1)}, background(t, s, t0))
-	counts, err := CountBanned(ctx, path)
+	counts, err := CountBanned(ctx, path, nil)
 	require.NoError(t, err)
 	require.Zero(t, counts)
-	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
+	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil, nil)
 	require.NoError(t, err)
 	require.Zero(t, removed)
 	_, err = s.Get(ctx, hash(1))
@@ -348,7 +362,7 @@ func TestCountBannedWithoutRefusals(t *testing.T) {
 	bannedReleases(t, s)
 	_, err := db.W.ExecContext(ctx, "DROP TABLE ingest_refused")
 	require.NoError(t, err)
-	counts, err := CountBanned(ctx, path)
+	counts, err := CountBanned(ctx, path, nil)
 	require.NoError(t, err)
 	require.Equal(t, 3, counts.Torrents)
 }
@@ -418,7 +432,7 @@ func TestNoWriteTakesTooLongText(t *testing.T) {
 				require.Len(t, entries, 1)
 				require.JSONEq(t, tt.journaled, entries[0].Detail)
 			}
-			counts, err := CountBanned(ctx, path)
+			counts, err := CountBanned(ctx, path, nil)
 			require.NoError(t, err)
 			require.Zero(t, counts)
 		})
@@ -460,7 +474,7 @@ func TestStoredTooLongIsNotBanned(t *testing.T) {
 	planted(t, s, "UPDATE torrent_journal SET detail = json_set(detail, '$.name', ?) WHERE infohash = ?", byName[:])
 	planted(t, s, "UPDATE torrent_journal SET detail = json_set(detail, '$.path', ?) WHERE infohash = ?", byPath[:])
 
-	counts, err := CountBanned(ctx, path)
+	counts, err := CountBanned(ctx, path, nil)
 	require.NoError(t, err)
 	require.Zero(t, counts)
 	require.Equal(t, []Hash{clean}, background(t, s, t0))
@@ -470,7 +484,7 @@ func TestStoredTooLongIsNotBanned(t *testing.T) {
 	require.Equal(t, map[Hash]Screened{byName: {Stored: true, Rejected: true}, byPath: {Stored: true, Rejected: true}}, held)
 
 	planted(t, s, "UPDATE torznab_listings SET title = ? WHERE infohash = ?", titled[:])
-	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
+	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, removed.Releases)
 	left, err := s.Search(ctx, Query{Limit: 10})
@@ -522,7 +536,7 @@ func TestProbeDoneJudgesThePath(t *testing.T) {
 			require.Equal(t, map[string]int64{tt.reason: 1}, stats.Rejected)
 			require.NotContains(t, entries(t, s, h), "probed/tracks")
 			require.JSONEq(t, `{"downloaded":1}`, entry(t, s, h, JournalProbed, ProbeUnknown).Detail, "nothing of what was read")
-			c, err := CountBanned(ctx, filepath.Join(dir, "test.db"))
+			c, err := CountBanned(ctx, filepath.Join(dir, "test.db"), nil)
 			require.NoError(t, err)
 			require.Equal(t, tt.counted, c.Downloaded)
 			var probes int
@@ -545,7 +559,7 @@ func TestStoredProbePathIsJudged(t *testing.T) {
 	require.NoError(t, s.ProbeDone(ctx, probed, Probe{Outcome: ProbeTracks, Path: "a.mkv"}, t0))
 	planted(t, s, "UPDATE probe_releases SET path = ? || '.mkv' WHERE torrent_id = (SELECT id FROM torrent_releases WHERE infohash = ?)", probed[:])
 
-	counts, err := CountBanned(ctx, path)
+	counts, err := CountBanned(ctx, path, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, counts.Torrents)
 	require.Equal(t, 1, counts.Releases)
@@ -554,7 +568,7 @@ func TestStoredProbePathIsJudged(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []Hash{clean}, admitted)
 
-	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
+	removed, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, removed.Releases)
 }
@@ -594,14 +608,23 @@ func TestCountAndRemoveBannedQueries(t *testing.T) {
 	}
 	ofBanned := len(entries(t, s, banned))
 
-	counts, err := CountBanned(ctx, path)
+	var progress BannedProgress
+	counts, err := CountBanned(ctx, path, &progress)
 	require.NoError(t, err)
 	require.Equal(t, BannedCounts{Torrents: 1, Releases: 1, Journal: ofBanned + 1, Searches: 2, Matches: 1}, counts)
+	requireRead(t, &progress, 1)
 
-	removed, err := s.RemoveBanned(ctx, t0, func(c BannedCounts) { require.Equal(t, counts, c) }, nil)
+	var removal BannedProgress
+	removed, err := s.RemoveBanned(ctx, t0, func(c BannedCounts) {
+		require.Equal(t, counts, c)
+		requireRead(t, &removal, 1)
+		require.Zero(t, removal.Deleted.Load())
+	}, nil, &removal)
 	require.NoError(t, err)
 	require.Equal(t, counts, removed)
-	left, err := CountBanned(ctx, path)
+	require.Greater(t, removal.Deletions.Load(), int64(1), "the torrent and the rows apart from it")
+	require.Equal(t, removal.Deletions.Load(), removal.Deleted.Load())
+	left, err := CountBanned(ctx, path, nil)
 	require.NoError(t, err)
 	require.Zero(t, left)
 
@@ -615,7 +638,7 @@ func TestCountAndRemoveBannedQueries(t *testing.T) {
 	require.NoError(t, s.r.QueryRowContext(ctx, "SELECT group_concat(title_key) FROM tmdb_matches").Scan(&matched))
 	require.Equal(t, keptKey, matched)
 
-	_, err = s.ClearDeleted(ctx)
+	_, err = s.ClearDeleted(ctx, nil)
 	require.NoError(t, err)
 	require.False(t, bytes.Contains(bytes.ToLower(databaseBytes(t, dir)), []byte(query)), "the query is in the database")
 }

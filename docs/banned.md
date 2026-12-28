@@ -22,41 +22,204 @@ The rule deletes nothing that is already stored:
 - A search query the rule matches stays where it was recorded: with a TMDB
   search, and in the journal of each release the search returned.
 
-## Count
+## Run it where a cut connection ends nothing
 
-Counting only reads, and neither command needs anything stopped. Both log
-counts, never a name or a query.
+On a large database a count or a removal can take [over an
+hour](#how-long-it-takes), and the output of a `kubectl exec` or a `docker
+compose exec` is lost with its connection. Run the command on the database as a
+[Job in the cluster](#as-a-job-in-the-cluster), or in [a detached container in
+Compose](#detached-in-compose). Neither needs a running sniffarr.
 
-In the pods of the [Helm chart](helm.md), here installed as `sniffarr`, count
-in the database, then in the seed directory of every probe pod:
+| Run       | What it does to the database     | The API during it                                                    |
+| --------- | -------------------------------- | -------------------------------------------------------------------- |
+| A count   | Reads it.                        | May stay up. Do not count while it [catches up](#how-long-it-takes). |
+| A removal | Deletes, then rewrites the file. | Stop it if you can. The removal works beside a running one too.      |
+
+### As a Job in the cluster
+
+The Job runs the image of the [Helm chart](helm.md), here installed as
+`sniffarr`, on the claim of the API's volume.
+
+1. Name the node of the API's pod. The volume is `ReadWriteOnce`, so beside a
+   running API the Job has to run there:
+
+   ```shell
+   NODE=$(kubectl get pod sniffarr-api-0 -o jsonpath='{.spec.nodeName}')
+   ```
+
+   Where the API is already stopped, there is no pod to ask: set `NODE=`, and
+   the scheduler picks a node.
+
+1. Optional: stop the API, for a removal. If a tool such as Flux or Argo CD
+   reconciles the release, suspend it first, or it can start the API again.
+
+   ```shell
+   kubectl scale statefulset sniffarr-api --replicas=0
+   kubectl wait --for=delete pod/sniffarr-api-0 --timeout=5m
+   ```
+
+1. Create the Job. `<version>` is the release that runs, and `args` is
+   `["-count-banned"]` or `["-remove-banned"]`:
+
+   ```shell
+   kubectl create -f - <<EOF
+   apiVersion: batch/v1
+   kind: Job
+   metadata:
+     name: sniffarr-banned
+   spec:
+     backoffLimit: 0
+     template:
+       metadata:
+         annotations:
+           # Where Karpenter runs, it leaves the node alone meanwhile.
+           karpenter.sh/do-not-disrupt: "true"
+       spec:
+         restartPolicy: Never
+         nodeName: "$NODE"
+         securityContext:
+           runAsNonRoot: true
+           runAsUser: 65532
+           runAsGroup: 65532
+           fsGroup: 65532
+           fsGroupChangePolicy: OnRootMismatch
+           seccompProfile:
+             type: RuntimeDefault
+         containers:
+           - name: banned
+             image: sarak.sh/mikluko/sniffarr:<version>
+             args: ["-count-banned"]
+             env:
+               - name: SNIFFARR_DB
+                 value: /data/sniffarr.db
+             securityContext:
+               allowPrivilegeEscalation: false
+               readOnlyRootFilesystem: true
+               capabilities:
+                 drop: [ALL]
+             volumeMounts:
+               - name: data
+                 mountPath: /data
+               - name: tmp
+                 mountPath: /tmp
+         volumes:
+           - name: data
+             persistentVolumeClaim:
+               claimName: data-sniffarr-api-0
+           # VACUUM writes a copy of the database here.
+           - name: tmp
+             emptyDir: {}
+   EOF
+   ```
+
+1. Follow its log. Run this again if the connection drops, or if the pod has
+   not started yet; the Job goes on either way.
+
+   ```shell
+   kubectl logs --follow job/sniffarr-banned
+   ```
+
+1. When the log has ended, check that the Job's completions are `1/1`:
+
+   ```shell
+   kubectl get job sniffarr-banned
+   ```
+
+   Where they are not, the end of the log and `kubectl describe job
+   sniffarr-banned` say why.
+
+1. Delete the Job, which deletes its log too:
+
+   ```shell
+   kubectl delete job sniffarr-banned
+   ```
+
+1. If you stopped the API, start it:
+
+   ```shell
+   kubectl scale statefulset sniffarr-api --replicas=1
+   ```
+
+Other installs of the chart differ:
+
+- The claim is `api.persistence.existingClaim` where that is set, and
+  `sniffarr-api` where an earlier chart made it.
+- With `single.enabled` the claim is `sniffarr-api`, the workload to scale is
+  `deployment/sniffarr`, and its pods are those of
+  `-l app.kubernetes.io/instance=sniffarr`. In step 1, name the node with:
+
+  ```shell
+  NODE=$(kubectl get pod -l app.kubernetes.io/instance=sniffarr -o jsonpath='{.items[*].spec.nodeName}')
+  ```
+- With `api.persistence.type` `hostPath`, mount that path as a `hostPath`
+  volume, and name the node that holds it in `NODE`, the API stopped or not.
+- With `api.persistence.type` `emptyDir`, no Job reaches the database, and
+  stopping the API deletes it. Use `kubectl exec`.
+
+### Detached in Compose
+
+In the directory of the [Compose guide](install/compose.md)'s `compose.yaml`,
+run the command in a container of its own. `<version>` is the release that
+runs:
 
 ```shell
-kubectl exec sniffarr-api-0 -c api -- /proc/1/exe -count-banned
+export SNIFFARR_VERSION=<version>
+docker compose run --detach --name sniffarr-banned sniffarr -count-banned
+docker logs --follow sniffarr-banned
+```
+
+The container has the service's environment and volumes, and none of the
+running container's other files. It publishes no port. With a container per
+component, the service is `api`, not `sniffarr`. Run `docker logs` again if the
+connection drops. When the log has ended, `docker wait` prints the exit status,
+`0` for success:
+
+```shell
+docker wait sniffarr-banned
+docker rm sniffarr-banned
+```
+
+To stop the API for a removal, run `docker compose stop sniffarr` after the
+`export` and before `docker compose run`, and `docker compose start sniffarr`
+when the removal has ended, again with `api` for a container per component.
+Both need `SNIFFARR_VERSION` exported, in a new session too.
+
+## Count
+
+Counting only reads, and needs nothing stopped. It logs counts, never a name or
+a query. A count keeps the `-wal` while it reads, so do not count while the API
+catches up after it was away: see [how long it takes](#how-long-it-takes).
+
+In the cluster, count the database with the [Job](#as-a-job-in-the-cluster),
+then the seed directory of every probe pod:
+
+```shell
 for pod in $(kubectl get pods -l app.kubernetes.io/instance=sniffarr,app.kubernetes.io/component=probe -o name); do
   kubectl exec "$pod" -c probe -- /proc/1/exe -count-banned -probe-dir /seeds
 done
 ```
 
 `/proc/1/exe` is the binary the container runs: the image has no `sniffarr` on
-its `PATH`. Without `probe.enabled` there is no probe pod, and the first
-command counts everything. With `single.enabled` one pod holds both; without
-probes, leave out `-probe-dir /seeds`:
+its `PATH`. Without `probe.enabled` there is no probe pod, and the Job counts
+everything.
+
+With `single.enabled` and probes, one pod holds both. Where the seeds are on a
+claim, `sniffarr-seeds` for `probe.persistence.type` `pvc`, or on a
+`hostPath`, mount that volume in the Job at `/seeds` and add
+`"-probe-dir=/seeds"` to `args`.
+
+An `emptyDir` of seeds is reached only from inside the pod, and goes when the
+pod stops. No Job and no detached run gets to it: the only way is `kubectl
+exec`, whose output is lost with its connection. The command does the database's
+part over again, which takes [as long as a run on the
+database](#how-long-it-takes), and with `-remove-banned` rewrites the database
+again:
 
 ```shell
 kubectl exec deployment/sniffarr -c sniffarr -- /proc/1/exe -count-banned -probe-dir /seeds
 ```
 
-In the container of the [Compose guide](install/compose.md):
-
-```shell
-docker compose exec sniffarr /proc/1/exe -count-banned
-```
-
-With a container per component, the database is the `api` service's:
-
-```shell
-docker compose exec api /proc/1/exe -count-banned
-```
+In Compose, count in [a detached container](#detached-in-compose).
 
 With the [systemd service](install/systemd.md), or a service per component:
 
@@ -64,8 +227,9 @@ With the [systemd service](install/systemd.md), or a service per component:
 sudo SNIFFARR_DB=/var/lib/sniffarr/sniffarr.db sniffarr -count-banned
 ```
 
-With Compose or systemd, add the `-probe-dir` the process runs with, if it has
-one, to count in its seed directory too.
+That command lives as long as your session: over SSH, run it in `tmux` or
+`screen`. With Compose or systemd, add the `-probe-dir` the process runs with,
+if it has one, to count in its seed directory too.
 
 The line `banned in the database` counts:
 
@@ -103,28 +267,34 @@ Before you begin:
   database. Without it `-remove-banned` deletes nothing.
 - Stop Litestream (`api.litestream.enabled`), if it replicates the database.
   While it or another reader holds the `-wal`, `-remove-banned` deletes nothing.
+  Stopping the API's pod stops it too.
 - Stop the API for the run, if you can. The removal works beside a running one
   too, whose searches keep answering, but its writes
   [wait](#what-a-removal-does-to-a-running-sniffarr) for seconds at a time, and
   twice for much longer: while the full-text index is optimized, and while the
-  database is rewritten. On a large database, of some gigabytes, that is
-  minutes, and writes fail meanwhile.
-- The command first waits for the readers of the database, for up to 15
-  minutes, and then reads every stored name, which takes minutes for a million
-  releases. Run it where the session stays open that long.
+  database is rewritten. On a large database that is
+  [many minutes](#how-long-it-takes), and writes fail meanwhile.
+- Run it [where a cut connection ends
+  nothing](#run-it-where-a-cut-connection-ends-nothing). The command first waits
+  for the readers of the database, for up to 15 minutes, and then reads every
+  stored name.
 
-In the pods of the Helm chart, beside the running API, the database first, then
-the seed directory of every probe pod:
+In the cluster, remove from the database with the
+[Job](#as-a-job-in-the-cluster), then, when it has succeeded, from the seed
+directory of every probe pod:
 
 ```shell
-kubectl exec sniffarr-api-0 -c api -- /proc/1/exe -remove-banned
 for pod in $(kubectl get pods -l app.kubernetes.io/instance=sniffarr,app.kubernetes.io/component=probe -o name); do
   kubectl exec "$pod" -c probe -- /proc/1/exe -remove-banned -probe-dir /seeds
 done
 ```
 
-Elsewhere, give `-remove-banned` in place of `-count-banned` in the command
-above. It deletes for good:
+With `single.enabled`, remove from the seed directory the way [Count](#count)
+counts it, with `-remove-banned` in place of `-count-banned`.
+
+Elsewhere, give `-remove-banned` in place of `-count-banned` in the commands of
+[Count](#count) and [Detached in Compose](#detached-in-compose).
+`-remove-banned` deletes for good:
 
 - from the database, for each infohash counted in `torrents`, whether or not a
   release of it is stored: its listings, its Radarr and Sonarr events and its
@@ -151,18 +321,46 @@ optimizes the index, rewrites the file with `VACUUM` and empties the `-wal`.
 Backups of the database, a Litestream replica among them, still hold the
 deleted names and queries.
 
+## Tell slow from stuck
+
+A count and a removal log every 30 seconds while they read the database, and a
+removal while it deletes, in counts only:
+
+| Line                                             | Says                                                               |
+| ------------------------------------------------ | ------------------------------------------------------------------ |
+| `counting the stored names, …`                   | it counts what there is to read                                    |
+| `reading the stored names`                       | `read` of `of` names, and `torrents`, the banned ones found so far |
+| `counting what is stored of the banned torrents` | every name is read; `counted` of `torrents` are done               |
+| `read the stored names`                          | logged once, when the reading has ended                            |
+| `deleting what is banned`                        | `done` of `of` deletions: one a torrent, one a row apart from them |
+
+A name here is one stored row: a release with its files, a journal entry, a
+listing, an event, a recorded search or a match. `of` is what was stored when
+the reading began, so beside a running API `read` can pass it, and rows deleted
+meanwhile, as by retention, can leave it short of `of` when the reading has
+ended. A `read` or a `done` that stays the same from line to line is a command
+that stands still.
+
+A removal logs each later stage as it begins. The optimize of the full-text
+index and `VACUUM` report nothing from inside: between such a line and the next,
+the log cannot tell slow from stuck.
+
 ## Check the removal
 
 The command logs counts, and never a name or a query:
 
-| Line                                          | Says                                                                  |
-| --------------------------------------------- | --------------------------------------------------------------------- |
-| `emptying the -wal of the database; …`        | it waits for readers, for no longer than `up_to`, in nanoseconds      |
-| `free room needed to clear the deleted names` | `need_bytes` and `free_bytes` by file system; clearing asks again     |
-| `reading every stored name, …`                | it looks for what is banned, which takes minutes                      |
-| `to be removed from the database, …`          | what it is about to delete, unless the rule no longer matches it then |
-| `removed from the database`                   | what it deleted, also when an error stopped it partway                |
-| `tombstones left in the full-text index`      | `tombstones`, the pages of the index that still mark deleted releases |
+| Line                                            | Says                                                                  |
+| ----------------------------------------------- | --------------------------------------------------------------------- |
+| `emptying the -wal of the database; …`          | it waits for readers, for no longer than `up_to`, in nanoseconds      |
+| `free room needed to clear the deleted names`   | `need_bytes` and `free_bytes` by file system; clearing asks again     |
+| `reading every stored name, …`                  | it looks for what is banned                                           |
+| `to be removed from the database, …`            | what it is about to delete, unless the rule no longer matches it then |
+| `deleting from the database`                    | it began to delete                                                    |
+| `removed from the database`                     | what it deleted, also when an error stopped it partway                |
+| `optimizing the full-text index of releases; …` | it began, and logs nothing until it ends                              |
+| `rewriting the database with VACUUM; …`         | it began, and logs nothing until it ends                              |
+| `emptying the -wal of the database`             | it began, before the rewrite or after it                              |
+| `tombstones left in the full-text index`        | `tombstones`, the pages of the index that still mark deleted releases |
 
 The removal is done when the command succeeds: every name it deleted is then
 cleared, and `-count-banned` counts `0` everywhere. `tombstones` above `0` means
@@ -190,6 +388,27 @@ command did: the `-wal` grows for as long as it reads. The command stops before
 the `-wal` fills the disk, and running it again once the reader has stopped
 finishes the removal. If something else filled the disk, make room first.
 
+## How long it takes
+
+Measured on a database of 12.8 GB with over a million stored releases, on a
+Hetzner volume:
+
+| Run                                          | The API  | Took       |
+| -------------------------------------------- | -------- | ---------- |
+| A count, right after the start               | Stopped. | 50 minutes |
+| A count, after everything had been read once | Running. | 18 minutes |
+| A removal                                    | Stopped. | 68 minutes |
+
+Why the two counts differ was not measured. Of the removal's 68 minutes, 3 went
+to emptying the `-wal`, 39 to reading the names, 2 to deleting, and 25 to
+clearing the index and the file. It asked for 14.6 GB of free room beside the
+database and 13.5 GB in `/tmp`.
+
+A count keeps the `-wal` while it reads. Beside the API at its usual load the
+log grew to about 1.1 GB. In the minutes after the API had been away for two
+hours, while queued sightings were stored, it grew to 5.7 GB in four minutes,
+and the count was stopped.
+
 ## Free room it needs
 
 `-remove-banned` empties the `-wal`, measures the database and logs what it
@@ -202,9 +421,9 @@ Where both directories are on one file system, that file system needs the sum.
 
 SQLite's temporary directory is the first of `$SQLITE_TMPDIR`, `$TMPDIR`,
 `/var/tmp`, `/usr/tmp` and `/tmp` that is a directory the process can write,
-and else its working directory. In the Helm chart it is `/tmp`, an `emptyDir`
-on the pod's node. In the container of the Compose guide it is the working
-directory, in the container's own layer.
+and else its working directory. In the Helm chart, and in the Job above, it is
+`/tmp`, an `emptyDir` on the pod's node. In a container of the Compose guide it
+is the working directory, in the container's own layer.
 
 ## What a removal does to a running sniffarr
 
@@ -220,7 +439,7 @@ write after 10:
 - While the full-text index is optimized, for all of it.
 - While `VACUUM` rewrites the database, for all of it.
 
-The last two take minutes on a large database, and writes fail meanwhile.
+The last two take many minutes on a large database, and writes fail meanwhile.
 
 What the sniffers and fetchers send is kept or done again:
 

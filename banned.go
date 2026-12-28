@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"sarak.sh/mikluko/libarr/database"
@@ -25,6 +26,19 @@ type bannedConfig struct {
 	free func(dir string) (int64, error)
 	// logWait is store.Options.LogWait.
 	logWait time.Duration
+	// every replaces reportEvery in a removal; 0 keeps it.
+	every time.Duration
+}
+
+// reportEvery is how often a count and a removal say how far they have come:
+// often enough to tell slow from stuck.
+const reportEvery = 30 * time.Second
+
+// clearStages are what a removal says as each stage of ClearDeleted begins.
+var clearStages = map[store.ClearStage]string{
+	store.ClearIndex:  "optimizing the full-text index of releases; nothing is reported until it ends",
+	store.ClearLog:    "emptying the -wal of the database",
+	store.ClearVacuum: "rewriting the database with VACUUM; nothing is reported until it ends",
 }
 
 // runBanned counts, or with -remove-banned removes, the banned torrents of
@@ -45,7 +59,7 @@ func runBanned(ctx context.Context, cfg bannedConfig, log *slog.Logger) error {
 	case cfg.remove:
 		return removeBanned(ctx, cfg, log)
 	}
-	counts, err := countBannedStore(ctx, cfg.db)
+	counts, err := countBannedStore(ctx, cfg.db, log)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
@@ -88,14 +102,7 @@ func removeBanned(ctx context.Context, cfg bannedConfig, log *slog.Logger) error
 	if err != nil {
 		return kept(fmt.Errorf("nothing deleted: %w", err))
 	}
-	log.Info("reading every stored name, also after a removal that was cut short: what that one found may be banned no longer")
-	counts, err := s.RemoveBanned(ctx, time.Now(), func(c store.BannedCounts) {
-		log.Info("to be removed from the database, journal entries included, for good", removedAttrs(c)...)
-	}, room)
-	if err == nil || counts != (store.BannedCounts{}) {
-		log.Info("removed from the database", removedAttrs(counts)...)
-	}
-	if err != nil {
+	if err := removeRows(ctx, s, room, cmp.Or(cfg.every, reportEvery), log); err != nil {
 		return kept(fmt.Errorf("run -remove-banned again to finish: %w", err))
 	}
 	var seeds error
@@ -103,6 +110,71 @@ func removeBanned(ctx context.Context, cfg bannedConfig, log *slog.Logger) error
 		seeds = runBannedSeeds(cfg, log)
 	}
 	return errors.Join(seeds, clearDeleted(ctx, cfg, s, log))
+}
+
+// removeRows runs RemoveBanned and says how far it has come, what it is to
+// delete and what it did.
+func removeRows(ctx context.Context, s *store.Store, room func() error, every time.Duration, log *slog.Logger) error {
+	log.Info("reading every stored name, also after a removal that was cut short: what that one found may be banned no longer")
+	var progress store.BannedProgress
+	stop := repeat(every, func() { logProgress(log, &progress) })
+	defer func() { stop() }()
+	counts, err := s.RemoveBanned(ctx, time.Now(), func(c store.BannedCounts) {
+		stop()
+		logRead(log, &progress)
+		log.Info("to be removed from the database, journal entries included, for good", removedAttrs(c)...)
+		if c != (store.BannedCounts{}) {
+			log.Info("deleting from the database")
+			stop = repeat(every, func() {
+				log.Info("deleting what is banned", "done", progress.Deleted.Load(), "of", progress.Deletions.Load())
+			})
+		}
+	}, room, &progress)
+	stop()
+	if err == nil || counts != (store.BannedCounts{}) {
+		log.Info("removed from the database", removedAttrs(counts)...)
+	}
+	return err
+}
+
+// repeat calls say every interval until the function it returns is called,
+// after which say is not running and is not called again.
+func repeat(every time.Duration, say func()) (stop func()) {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				say()
+			}
+		}
+	})
+	return sync.OnceFunc(func() {
+		close(done)
+		wg.Wait()
+	})
+}
+
+func logProgress(log *slog.Logger, p *store.BannedProgress) {
+	stored, read, counted := p.Stored.Load(), p.Read.Load(), p.Counted.Load()
+	switch {
+	case counted > 0:
+		log.Info("counting what is stored of the banned torrents", "counted", counted, "torrents", p.Torrents.Load())
+	case stored == 0 && read == 0:
+		log.Info("counting the stored names, to say how many there are to read")
+	default:
+		log.Info("reading the stored names", "read", read, "of", stored, "torrents", p.Torrents.Load())
+	}
+}
+
+// logRead says what the reading that has ended went through.
+func logRead(log *slog.Logger, p *store.BannedProgress) {
+	log.Info("read the stored names", "read", p.Read.Load(), "of", p.Stored.Load(), "torrents", p.Torrents.Load())
 }
 
 // clearRoom fails when the room ClearDeleted needs is not there. The function
@@ -147,6 +219,7 @@ func clearDeleted(ctx context.Context, cfg bannedConfig, s *store.Store, log *sl
 }
 
 func clearWithRoom(ctx context.Context, cfg bannedConfig, s *store.Store, log *slog.Logger) (int64, error) {
+	log.Info("emptying the -wal of the database; its readers are waited for", "up_to", cmp.Or(cfg.logWait, store.DefaultLogWait))
 	held := s.EmptyLog(ctx)
 	if held != nil && !errors.Is(held, store.ErrLogHeld) {
 		return 0, held
@@ -158,7 +231,7 @@ func clearWithRoom(ctx context.Context, cfg bannedConfig, s *store.Store, log *s
 	case err != nil:
 		return 0, err
 	}
-	return s.ClearDeleted(ctx)
+	return s.ClearDeleted(ctx, func(stage store.ClearStage) { log.Info(clearStages[stage]) })
 }
 
 // runBannedSeeds is runBanned for the seed directory alone, past its plan.
@@ -182,9 +255,19 @@ func removedAttrs(c store.BannedCounts) []any {
 		"searches", c.Searches, "matches", c.Matches}
 }
 
-func countBannedStore(ctx context.Context, path string) (store.BannedCounts, error) {
+// countBannedStore runs CountBanned and says how far it has come.
+func countBannedStore(ctx context.Context, path string, log *slog.Logger) (store.BannedCounts, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return store.BannedCounts{}, err
 	}
-	return store.CountBanned(ctx, path)
+	log.Info("reading every stored name")
+	var progress store.BannedProgress
+	stop := repeat(reportEvery, func() { logProgress(log, &progress) })
+	defer stop()
+	counts, err := store.CountBanned(ctx, path, &progress)
+	stop()
+	if err == nil {
+		logRead(log, &progress)
+	}
+	return counts, err
 }

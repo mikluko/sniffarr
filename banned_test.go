@@ -169,14 +169,48 @@ func TestRunBannedClears(t *testing.T) {
 	require.NoError(t, db.Close())
 	require.True(t, filesHold(t, path, "oliday"))
 
-	for _, want := range []string{"torrents=1 releases=1", "torrents=0 releases=0"} {
+	for i, want := range []string{"torrents=1 releases=1", "torrents=0 releases=0"} {
 		log, err := runWith(t, "-remove-banned", path, "")
 		require.NoError(t, err)
+		requireInOrder(t, log, `msg="emptying the -wal of the database; its readers are waited for"`,
+			`msg="reading every stored name`, `msg="read the stored names" read=`,
+			`msg="to be removed from the database`, `msg="removed from the database"`,
+			`msg="clearing the deleted names from the database`,
+			`msg="emptying the -wal of the database; its readers are waited for"`,
+			`msg="optimizing the full-text index of releases; nothing is reported until it ends"`,
+			`msg="emptying the -wal of the database"`,
+			`msg="rewriting the database with VACUUM; nothing is reported until it ends"`,
+			`msg="emptying the -wal of the database"`, `msg="tombstones left`)
+		require.Equal(t, i == 0, strings.Contains(log, `msg="deleting from the database"`), "deleting began")
 		require.Contains(t, log, `msg="removed from the database" `+want)
 		require.Contains(t, log, `msg="free room needed to clear the deleted names"`)
 		require.Contains(t, log, `msg="tombstones left in the full-text index" tombstones=0`)
 		require.False(t, filesHold(t, path, "oliday"))
 	}
+}
+
+// requireInOrder fails the test unless log has each of parts after the one
+// before it.
+func requireInOrder(t *testing.T, log string, parts ...string) {
+	t.Helper()
+	rest := log
+	for _, part := range parts {
+		_, after, found := strings.Cut(rest, part)
+		require.True(t, found, "%s, in order, in\n%s", part, log)
+		rest = after
+	}
+}
+
+// A count says it reads, and how many names it read of how many.
+func TestRunBannedCountSaysWhatItRead(t *testing.T) {
+	path, db, s := bannedDB(t)
+	storeBanned(t, db, s)
+
+	log, err := runWith(t, "-count-banned", path, "")
+	require.NoError(t, err)
+	// The release and its journal entry.
+	requireInOrder(t, log, `msg="reading every stored name`,
+		`msg="read the stored names" read=2 of=2 torrents=1`, `msg="banned in the database"`)
 }
 
 // Without the free room that clearing takes nothing is deleted.

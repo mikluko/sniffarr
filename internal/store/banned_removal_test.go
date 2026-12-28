@@ -95,7 +95,7 @@ func TestRemovalJudgesAgain(t *testing.T) {
 		}
 		_, err := s.w.ExecContext(ctx, "UPDATE torrent_releases SET title_key = ? WHERE infohash = ?", key, clean[:])
 		require.NoError(t, err)
-	}, nil)
+	}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, plan.Torrents)
 	require.Equal(t, 1, plan.Releases)
@@ -128,11 +128,11 @@ func TestRemovalAfterOneCutShort(t *testing.T) {
 			return stop
 		}
 		return nil
-	})
+	}, nil)
 	require.ErrorIs(t, err, stop)
 	require.Equal(t, 1, removed.Torrents)
 	plant(3)
-	removed, err = s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
+	removed, err = s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 2, removed.Torrents)
 }
@@ -220,7 +220,7 @@ func TestIndexIsClearedOfWhatAMergeHadWritten(t *testing.T) {
 	_, err := s.w.ExecContext(ctx, "INSERT INTO torrent_releases_fts (torrent_releases_fts, rank) VALUES ('merge', -10)")
 	require.NoError(t, err)
 	removeOne(t, s, h)
-	tombstones, err := s.ClearDeleted(ctx)
+	tombstones, err := s.ClearDeleted(ctx, nil)
 	require.NoError(t, err)
 	assert.Zero(t, tombstones)
 	assert.False(t, filesHold(t, path, "zyzzyva"), "the deleted name is cleared")
@@ -253,7 +253,7 @@ func TestClearDeletedTakesNoMoreRoomThanItNeeds(t *testing.T) {
 			var n int
 			require.NoError(t, reader.QueryRow("SELECT count(*) FROM torrent_releases").Scan(&n))
 			stop := deleteBeside(ctx, api)
-			_, err = s.ClearDeleted(ctx)
+			_, err = s.ClearDeleted(ctx, nil)
 			stop()
 			require.ErrorIs(t, err, ErrLogHeld)
 			wal, err := db.WALSize()
@@ -301,7 +301,7 @@ func TestIndexIsMergedWholeBesideWrites(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	})
-	tombstones, err := s.ClearDeleted(ctx)
+	tombstones, err := s.ClearDeleted(ctx, nil)
 	stop.Store(true)
 	stored.Wait()
 	require.NoError(t, err)
@@ -318,7 +318,7 @@ func TestNoNameLeftWhenTwoRunsOverlap(t *testing.T) {
 	b.logWait = 50 * time.Millisecond
 	h := insertProbeable(t, a, 1, "Holiday", 9, "a.mkv")
 	planted(t, a, "UPDATE torrent_releases SET name = ? WHERE infohash = ?", h[:])
-	_, err := b.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
+	_, err := b.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil, nil)
 	require.NoError(t, err)
 	_, err = a.RecordSearch(ctx, TypeMovie, strings.ToLower(rulestest.BannedName())+" zyzzyvaquokka", nil, t0)
 	require.NoError(t, err)
@@ -328,12 +328,12 @@ func TestNoNameLeftWhenTwoRunsOverlap(t *testing.T) {
 		require.NoError(t, err)
 		var n int
 		require.NoError(t, reader.QueryRow("SELECT count(*) FROM torrent_releases").Scan(&n))
-		_, err = b.ClearDeleted(ctx)
+		_, err = b.ClearDeleted(ctx, nil)
 		require.ErrorIs(t, err, ErrLogHeld)
 		return reader.Rollback()
-	})
+	}, nil)
 	require.NoError(t, err)
-	_, err = a.ClearDeleted(ctx)
+	_, err = a.ClearDeleted(ctx, nil)
 	require.NoError(t, err)
 	require.False(t, filesHold(t, path, "zyzzyva"), "a succeeded: no name it deleted is in the files")
 }
@@ -346,15 +346,15 @@ func TestNothingDeletedThatIsNoLongerCounted(t *testing.T) {
 	h := insertProbeable(t, s, 1, "Heat.1995", 9, "Heat.1995.mkv")
 	planted(t, s, "UPDATE torrent_journal SET detail = json_object('title', ?) WHERE infohash = ?", h[:])
 	stop := errors.New("cut short")
-	_, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, func() error { return stop })
+	_, err := s.RemoveBanned(ctx, t0, func(BannedCounts) {}, func() error { return stop }, nil)
 	require.ErrorIs(t, err, stop)
 	// The journal's retention deletes the entry with the title.
 	_, err = s.w.ExecContext(ctx, "DELETE FROM torrent_journal WHERE infohash = ?", h[:])
 	require.NoError(t, err)
-	c, err := CountBanned(ctx, path)
+	c, err := CountBanned(ctx, path, nil)
 	require.NoError(t, err)
 	require.Zero(t, c.Torrents)
-	_, err = s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil)
+	_, err = s.RemoveBanned(ctx, t0, func(BannedCounts) {}, nil, nil)
 	require.NoError(t, err)
 	_, err = s.Get(ctx, h)
 	require.NoError(t, err, "-count-banned counts 0 torrents, so the release stays")
@@ -371,7 +371,7 @@ func TestIndexIsMergedWholeBesideDeletions(t *testing.T) {
 	api, db := openAt(t, path)
 	defer func() { _ = db.Close() }()
 	stop := deleteBeside(ctx, api)
-	_, err := s.ClearDeleted(ctx)
+	_, err := s.ClearDeleted(ctx, nil)
 	stop()
 	require.NoError(t, err)
 	require.False(t, filesHold(t, path, "zyzzyva"), "the deleted name is cleared")

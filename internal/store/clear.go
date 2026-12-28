@@ -53,6 +53,18 @@ func noRoom(err error) error {
 	return err
 }
 
+// ClearStage is a part of ClearDeleted.
+type ClearStage string
+
+const (
+	// ClearIndex optimizes the full-text index, and tells nothing until it ends.
+	ClearIndex ClearStage = "index"
+	// ClearLog empties the write-ahead log.
+	ClearLog ClearStage = "log"
+	// ClearVacuum rewrites the database, and tells nothing until it ends.
+	ClearVacuum ClearStage = "vacuum"
+)
+
 // EmptyLog writes the write-ahead log back to the database and truncates it to
 // nothing, or returns ErrLogHeld when readers kept it, or would keep what is
 // written next, for all of Options.LogWait. It holds writes back for about
@@ -127,34 +139,42 @@ func (s *Store) ClearNeed(ctx context.Context) (beside, temp int64, err error) {
 // writers wait for all of the optimize and all of the VACUUM, and for the rest
 // as beside EmptyLog. It returns how many rows of the index mark deleted
 // releases afterwards, 0 unless releases were deleted while it ran. A run that
-// was cut short, or returned ErrLogHeld or ErrNoRoom, is run again.
-func (s *Store) ClearDeleted(ctx context.Context) (tombstones int64, err error) {
+// was cut short, or returned ErrLogHeld or ErrNoRoom, is run again. It tells
+// began, unless nil, of each stage before it starts it.
+func (s *Store) ClearDeleted(ctx context.Context, began func(ClearStage)) (tombstones int64, err error) {
+	if began == nil {
+		began = func(ClearStage) {}
+	}
 	err = s.onWriter(ctx, func(conn *sql.Conn) error {
 		var err error
-		tombstones, err = s.clearDeleted(ctx, conn)
+		tombstones, err = s.clearDeleted(ctx, conn, began)
 		return err
 	})
 	return tombstones, err
 }
 
-func (s *Store) clearDeleted(ctx context.Context, conn *sql.Conn) (tombstones int64, err error) {
+func (s *Store) clearDeleted(ctx context.Context, conn *sql.Conn, began func(ClearStage)) (tombstones int64, err error) {
 	if err := waitFor(ctx, conn, clearWait); err != nil {
 		return 0, err
 	}
+	began(ClearIndex)
 	if err := clearIndex(ctx, conn); err != nil {
 		return 0, fmt.Errorf("optimize: %w", err)
 	}
 	// Emptied first, the log does not hold the old index and the copy at once.
 	// ClearNeed counts both, so readers are not waited out here.
+	began(ClearLog)
 	if _, err := s.emptier(conn, s.logWait/10).empty(ctx); err != nil {
 		return 0, err
 	}
 	if err := waitFor(ctx, conn, clearWait); err != nil {
 		return 0, err
 	}
+	began(ClearVacuum)
 	if _, err := conn.ExecContext(ctx, "VACUUM"); err != nil {
 		return 0, fmt.Errorf("vacuum: %w", err)
 	}
+	began(ClearLog)
 	empty, err := s.emptier(conn, s.logWait).empty(ctx)
 	if err != nil {
 		return 0, err
