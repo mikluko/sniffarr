@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-28
+
 ### Changed
 
 - `-remove-banned` leaves what the rule no longer matches by the time it is to be deleted.
@@ -1164,7 +1166,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.1...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.51.0...HEAD
+[0.51.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.1...v0.51.0
 [0.50.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.0...v0.50.1
 [0.50.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.49.0...v0.50.0
 [0.49.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.48.1...v0.49.0
