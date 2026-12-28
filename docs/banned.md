@@ -149,7 +149,7 @@ Other installs of the chart differ:
   `-l app.kubernetes.io/instance=sniffarr`. In step 1, name the node with:
 
   ```shell
-  NODE=$(kubectl get pod -l app.kubernetes.io/instance=sniffarr -o jsonpath='{.items[*].spec.nodeName}')
+  NODE=$(kubectl get pod -l app.kubernetes.io/instance=sniffarr --field-selector=status.phase=Running -o jsonpath='{.items[*].spec.nodeName}')
   ```
 - With `api.persistence.type` `hostPath`, mount that path as a `hostPath`
   volume, and name the node that holds it in `NODE`, the API stopped or not.
@@ -374,19 +374,30 @@ database and a seed directory, it deletes from the seed directory only when the
 database's part succeeded.
 
 The next run reads every name again and rewrites the database again. It keeps
-no list of what the last one found, some of which may be banned no longer.
+no list of what the last one found, some of which may be banned no longer. It
+also asks for its [free room](#free-room-it-needs) anew, of the database as it
+is then, and may ask for more than the first run did: it then refuses before it
+deletes anything, and says the bytes needed.
 
-`the -wal still holds old pages` means readers of the database kept the `-wal`
-for 15 minutes: after `nothing deleted` nothing was, and else the `-wal` has
-deleted names in it. Run `-remove-banned` again. If the error comes back, stop
-the reader first: Litestream keeps the `-wal` for as long as it replicates, and
-reads that [overlap without end](#what-a-removal-does-to-a-running-sniffarr) can
-keep it too.
+`the -wal still holds old pages` means readers of the database, or rarely a
+writer that did not pause, kept the `-wal` for all the time the command waited:
+
+- Beside `nothing deleted`, about 15 minutes, and nothing was deleted.
+- Beside `not enough free room`, about 15 minutes if the full-text index was not
+  optimized yet, and about a minute and a half if it was. `VACUUM` did not run,
+  and the database and the `-wal` have deleted names in them.
+- Else about 15 minutes, after `VACUUM`. The `-wal` has deleted names in it.
+
+Run `-remove-banned` again. If the error comes back, stop the reader first:
+Litestream keeps the `-wal` for as long as it replicates, and reads that
+[overlap without end](#what-a-removal-does-to-a-running-sniffarr) can keep it
+too.
 
 `too little free room left` can come of a reader too, one that began after the
 command did: the `-wal` grows for as long as it reads. The command stops before
 the `-wal` fills the disk, and running it again once the reader has stopped
-finishes the removal. If something else filled the disk, make room first.
+finishes the removal, given the free room that run asks for. If something else
+filled the disk, make room first.
 
 ## How long it takes
 
@@ -418,6 +429,16 @@ needs before it deletes anything. It is about:
 - in SQLite's temporary directory: the database's size
 
 Where both directories are on one file system, that file system needs the sum.
+
+That has a tenth to spare, for what the deletion adds to the database. Before
+it clears, the command measures again and asks for the same with a hundredth to
+spare instead.
+
+A reader or writer that holds the `-wal` once the full-text index is optimized
+keeps there what the optimize wrote. The command then asks once more, for the
+database's size in both places with a hundredth to spare, and 32 KiB more beside
+the database for the index of the `-wal`. It stops before `VACUUM` if that is
+not free.
 
 SQLite's temporary directory is the first of `$SQLITE_TMPDIR`, `$TMPDIR`,
 `/var/tmp`, `/usr/tmp` and `/tmp` that is a directory the process can write,

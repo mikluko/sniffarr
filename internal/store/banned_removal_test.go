@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -220,13 +221,15 @@ func TestIndexIsClearedOfWhatAMergeHadWritten(t *testing.T) {
 	_, err := s.w.ExecContext(ctx, "INSERT INTO torrent_releases_fts (torrent_releases_fts, rank) VALUES ('merge', -10)")
 	require.NoError(t, err)
 	removeOne(t, s, h)
-	tombstones, err := s.ClearDeleted(ctx, nil)
+	tombstones, err := s.ClearDeleted(ctx, nil, nil)
 	require.NoError(t, err)
 	assert.Zero(t, tombstones)
 	assert.False(t, filesHold(t, path, "zyzzyva"), "the deleted name is cleared")
 }
 
-// Beside a reader and retention, clearing takes no more room than it asks for.
+// Beside a reader and retention, clearing takes no more room than is asked
+// before it: the optimize within ClearMinimum, and VACUUM, which the reader
+// keeps in the -wal beside it, within what is asked before VACUUM.
 func TestClearDeletedTakesNoMoreRoomThanItNeeds(t *testing.T) {
 	ctx := context.Background()
 	for _, merging := range []bool{false, true} {
@@ -242,7 +245,7 @@ func TestClearDeletedTakesNoMoreRoomThanItNeeds(t *testing.T) {
 			}
 			removeOne(t, s, h)
 			require.NoError(t, s.EmptyLog(ctx))
-			need, _, err := s.ClearNeed(ctx)
+			need, _, err := s.ClearMinimum(ctx)
 			require.NoError(t, err)
 
 			api, db := openAt(t, path)
@@ -253,15 +256,85 @@ func TestClearDeletedTakesNoMoreRoomThanItNeeds(t *testing.T) {
 			var n int
 			require.NoError(t, reader.QueryRow("SELECT count(*) FROM torrent_releases").Scan(&n))
 			stop := deleteBeside(ctx, api)
-			_, err = s.ClearDeleted(ctx, nil)
+			var optimized, vacuum int64
+			_, err = s.ClearDeleted(ctx, nil, func(beside, _ int64) (err error) {
+				optimized, err = db.WALSize()
+				vacuum = beside
+				return err
+			})
 			stop()
 			require.ErrorIs(t, err, ErrLogHeld)
 			wal, err := db.WALSize()
 			require.NoError(t, err)
-			t.Logf("the -wal took %d of %d bytes", wal, need)
-			require.LessOrEqual(t, wal, need)
+			t.Logf("the optimize took %d of %d bytes, VACUUM %d of %d", optimized, need, wal-optimized, vacuum)
+			require.Positive(t, vacuum, "asked before VACUUM")
+			require.LessOrEqual(t, optimized, need)
+			require.LessOrEqual(t, wal-optimized, vacuum)
 		})
 	}
+}
+
+// The index of the -wal grows by whole blocks. Wherever in a block a reader
+// keeps the -wal, and in the smallest database, VACUUM takes no more beside the
+// database than is asked before it.
+func TestVacuumFitsWhereverTheHeldLogEnds(t *testing.T) {
+	ctx := context.Background()
+	// The first block has room for 4,062 frames, the next for 4,096.
+	for _, frames := range []int64{4061, 4062, 4063, 8157, 8158, 8159} {
+		t.Run(fmt.Sprint(frames), func(t *testing.T) {
+			t.Parallel()
+			path, _, s := clearStore(t)
+			s.logWait = 100 * time.Millisecond
+			removeOne(t, s, insertProbeable(t, s, 1, "zyzzyvaquokka", 9, "a.mkv"))
+			require.NoError(t, s.EmptyLog(ctx))
+
+			api, db := openAt(t, path)
+			defer func() { _ = db.Close() }()
+			reader, err := db.R.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { _ = reader.Rollback() }()
+			var n int
+			require.NoError(t, reader.QueryRow("SELECT count(*) FROM torrent_releases").Scan(&n))
+			var before, asked int64
+			_, err = s.ClearDeleted(ctx, nil, func(beside, _ int64) error {
+				growLog(t, api, path, frames)
+				before, asked = logSize(t, path), beside
+				return nil
+			})
+			require.ErrorIs(t, err, ErrLogHeld)
+			require.Positive(t, asked, "asked before VACUUM")
+			require.LessOrEqual(t, logSize(t, path)-before, asked)
+		})
+	}
+}
+
+// growLog commits pages that change nothing until the held -wal of the database
+// at path has frames of them.
+func growLog(t *testing.T, s *Store, path string, frames int64) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, s.onWriter(ctx, func(conn *sql.Conn) error {
+		for {
+			wal, err := os.Stat(path + "-wal")
+			if err != nil || wal.Size() >= 32+frames*(4096+24) {
+				return err
+			}
+			if err := writePage(ctx, conn); err != nil {
+				return err
+			}
+		}
+	}))
+}
+
+// logSize is how many bytes the -wal of the database at path and its index take.
+func logSize(t *testing.T, path string) (n int64) {
+	t.Helper()
+	for _, f := range []string{path + "-wal", path + "-shm"} {
+		fi, err := os.Stat(f)
+		require.NoError(t, err)
+		n += fi.Size()
+	}
+	return n
 }
 
 // deleteBeside deletes rows of fillIndex's from the index, one every 20 ms, as
@@ -301,7 +374,7 @@ func TestIndexIsMergedWholeBesideWrites(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	})
-	tombstones, err := s.ClearDeleted(ctx, nil)
+	tombstones, err := s.ClearDeleted(ctx, nil, nil)
 	stop.Store(true)
 	stored.Wait()
 	require.NoError(t, err)
@@ -328,12 +401,12 @@ func TestNoNameLeftWhenTwoRunsOverlap(t *testing.T) {
 		require.NoError(t, err)
 		var n int
 		require.NoError(t, reader.QueryRow("SELECT count(*) FROM torrent_releases").Scan(&n))
-		_, err = b.ClearDeleted(ctx, nil)
+		_, err = b.ClearDeleted(ctx, nil, nil)
 		require.ErrorIs(t, err, ErrLogHeld)
 		return reader.Rollback()
 	}, nil)
 	require.NoError(t, err)
-	_, err = a.ClearDeleted(ctx, nil)
+	_, err = a.ClearDeleted(ctx, nil, nil)
 	require.NoError(t, err)
 	require.False(t, filesHold(t, path, "zyzzyva"), "a succeeded: no name it deleted is in the files")
 }
@@ -371,7 +444,7 @@ func TestIndexIsMergedWholeBesideDeletions(t *testing.T) {
 	api, db := openAt(t, path)
 	defer func() { _ = db.Close() }()
 	stop := deleteBeside(ctx, api)
-	_, err := s.ClearDeleted(ctx, nil)
+	_, err := s.ClearDeleted(ctx, nil, nil)
 	stop()
 	require.NoError(t, err)
 	require.False(t, filesHold(t, path, "zyzzyva"), "the deleted name is cleared")

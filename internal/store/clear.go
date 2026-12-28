@@ -30,15 +30,18 @@ const (
 	// letIn is longer than the 100 ms after which SQLite's waiting writer
 	// looks for the lock again.
 	letIn = 150 * time.Millisecond
+	// shmBlock is what SQLite grows the -shm, the index of the -wal, by: a
+	// block for the first 4,062 frames and one for every 4,096 after them.
+	shmBlock = 32 << 10
 )
 
 // DefaultLogWait is the default of Options.LogWait.
 const DefaultLogWait = 15 * time.Minute
 
 // ErrLogHeld is returned by EmptyLog and ClearDeleted when a reader of the
-// database kept the write-ahead log, which so still has old pages, of what was
-// deleted among them.
-var ErrLogHeld = errors.New("the -wal still holds old pages: a reader of the database, such as Litestream, kept it")
+// database, or a writer of it, kept the write-ahead log, which so still has old
+// pages, of what was deleted among them.
+var ErrLogHeld = errors.New("the -wal still holds old pages: a reader of the database, such as Litestream, or a busy writer kept it")
 
 // ErrNoRoom is returned when SQLite ran out of room for the database, its
 // write-ahead log or a temporary file.
@@ -66,12 +69,12 @@ const (
 )
 
 // EmptyLog writes the write-ahead log back to the database and truncates it to
-// nothing, or returns ErrLogHeld when readers kept it, or would keep what is
-// written next, for all of Options.LogWait. It holds writes back for about
-// logTry at a time at most, and lets them through for at least twice as long in
-// between. A try has to outlast the reads that were running when it began and
-// then those begun meanwhile, so beside long reads that overlap without end all
-// can fail.
+// nothing, or returns ErrLogHeld when readers or a writer kept it, or readers
+// would keep what is written next, for all of Options.LogWait. It holds writes
+// back for about logTry at a time at most, and lets them through for at least
+// twice as long in between. A try has to outlast the reads that were running
+// when it began and then those begun meanwhile, so beside long reads that
+// overlap without end all can fail.
 func (s *Store) EmptyLog(ctx context.Context) error {
 	return s.onWriter(ctx, func(conn *sql.Conn) error {
 		e := s.emptier(conn, s.logWait)
@@ -117,20 +120,37 @@ func (s *Store) onWriter(ctx context.Context, f func(*sql.Conn) error) (err erro
 	return noRoom(f(conn))
 }
 
-// ClearNeed returns the free bytes ClearDeleted needs on the file system of
-// the database, for the rewritten index and the -wal, and in SQLite's
-// temporary directory, for the copy VACUUM writes. A -wal that is not empty
-// already takes some of the first: EmptyLog comes before.
+// ClearNeed returns the free bytes to have before deleting what ClearDeleted
+// is to clear, on the file system of the database and in SQLite's temporary
+// directory: its size with a tenth to spare, since the deletion grows the
+// database. A -wal that is not empty already takes some of the first: EmptyLog
+// comes before.
 func (s *Store) ClearNeed(ctx context.Context) (beside, temp int64, err error) {
+	beside, temp, err = s.clearSize(ctx)
+	return beside + beside/10, temp + temp/10, err
+}
+
+// ClearMinimum is ClearNeed for ClearDeleted alone, once the deletion is over:
+// with the spare of withSpare.
+func (s *Store) ClearMinimum(ctx context.Context) (beside, temp int64, err error) {
+	beside, temp, err = s.clearSize(ctx)
+	return withSpare(beside), withSpare(temp), err
+}
+
+// withSpare adds a hundredth to spare, for the headers of the frames of the
+// -wal and for its index: 24 and 8 bytes for each page of 4 KiB.
+func withSpare(n int64) int64 { return n + n/100 }
+
+// clearSize returns the bytes ClearDeleted writes: the rewritten index and the
+// -wal beside the database, and the copy VACUUM writes.
+func (s *Store) clearSize(ctx context.Context) (beside, temp int64, err error) {
 	var live, index int64
 	if err := s.r.QueryRowContext(ctx, `SELECT (p.page_count - f.freelist_count) * s.page_size,
 			(SELECT coalesce(sum(length(block)), 0) FROM torrent_releases_fts_data)
 		FROM pragma_page_count p, pragma_freelist_count f, pragma_page_size s`).Scan(&live, &index); err != nil {
 		return 0, 0, fmt.Errorf("size: %w", err)
 	}
-	// A tenth over, for the headers of the -wal and what is written meanwhile.
-	beside, temp = live+index, live
-	return beside + beside/10, temp + temp/10, nil
+	return live + index, live, nil
 }
 
 // ClearDeleted rewrites the database so that its files keep nothing of what
@@ -141,19 +161,23 @@ func (s *Store) ClearNeed(ctx context.Context) (beside, temp int64, err error) {
 // releases afterwards, 0 unless releases were deleted while it ran. A run that
 // was cut short, or returned ErrLogHeld or ErrNoRoom, is run again. It tells
 // began, unless nil, of each stage before it starts it.
-func (s *Store) ClearDeleted(ctx context.Context, began func(ClearStage)) (tombstones int64, err error) {
+//
+// A -wal kept after the optimize takes VACUUM's writes beside the optimize's,
+// so room, unless nil, is then asked for what VACUUM writes, in the terms of
+// ClearNeed. Its error stops ClearDeleted and is returned with ErrLogHeld.
+func (s *Store) ClearDeleted(ctx context.Context, began func(ClearStage), room func(beside, temp int64) error) (tombstones int64, err error) {
 	if began == nil {
 		began = func(ClearStage) {}
 	}
 	err = s.onWriter(ctx, func(conn *sql.Conn) error {
 		var err error
-		tombstones, err = s.clearDeleted(ctx, conn, began)
+		tombstones, err = s.clearDeleted(ctx, conn, began, room)
 		return err
 	})
 	return tombstones, err
 }
 
-func (s *Store) clearDeleted(ctx context.Context, conn *sql.Conn, began func(ClearStage)) (tombstones int64, err error) {
+func (s *Store) clearDeleted(ctx context.Context, conn *sql.Conn, began func(ClearStage), room func(beside, temp int64) error) (tombstones int64, err error) {
 	if err := waitFor(ctx, conn, clearWait); err != nil {
 		return 0, err
 	}
@@ -162,10 +186,17 @@ func (s *Store) clearDeleted(ctx context.Context, conn *sql.Conn, began func(Cle
 		return 0, fmt.Errorf("optimize: %w", err)
 	}
 	// Emptied first, the log does not hold the old index and the copy at once.
-	// ClearNeed counts both, so readers are not waited out here.
+	// Readers are not waited out here: room is asked for the copy instead.
 	began(ClearLog)
-	if _, err := s.emptier(conn, s.logWait/10).empty(ctx); err != nil {
+	empty, err := s.emptier(conn, s.logWait/10).empty(ctx)
+	if err != nil {
 		return 0, err
+	}
+	if !empty && room != nil {
+		if err := s.roomToVacuum(ctx, room); err != nil {
+			tombstones, count := countTombstones(ctx, conn)
+			return tombstones, errors.Join(fmt.Errorf("%w: %w", err, ErrLogHeld), count)
+		}
 	}
 	if err := waitFor(ctx, conn, clearWait); err != nil {
 		return 0, err
@@ -175,7 +206,7 @@ func (s *Store) clearDeleted(ctx context.Context, conn *sql.Conn, began func(Cle
 		return 0, fmt.Errorf("vacuum: %w", err)
 	}
 	began(ClearLog)
-	empty, err := s.emptier(conn, s.logWait).empty(ctx)
+	empty, err = s.emptier(conn, s.logWait).empty(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -184,6 +215,18 @@ func (s *Store) clearDeleted(ctx context.Context, conn *sql.Conn, began func(Cle
 		err = ErrLogHeld
 	}
 	return tombstones, err
+}
+
+// roomToVacuum asks room for what VACUUM writes, with the spare of withSpare: a
+// copy of the database in the temporary directory, and as much into the -wal. A
+// held -wal can end anywhere in a block of its index, so what that grows by can
+// pass its 8 bytes a page, by less than the one shmBlock asked on top.
+func (s *Store) roomToVacuum(ctx context.Context, room func(beside, temp int64) error) error {
+	_, live, err := s.clearSize(ctx)
+	if err != nil {
+		return err
+	}
+	return room(withSpare(live)+shmBlock, withSpare(live))
 }
 
 // countTombstones counts the rows of the full-text index that mark deleted

@@ -158,7 +158,8 @@ func CountBanned(ctx context.Context, path string, progress *BannedProgress) (Ba
 // refuses the infohashes of the banned torrents as Refuse does. It gives plan
 // what it is about to delete before it deletes any of it, and returns what it
 // deleted, also when an error, ErrNoRoom among them, stops it partway. So does
-// an error of room, which is asked before each transaction unless it is nil.
+// an error of room, which is asked before each transaction unless it is nil,
+// and a second time, with the log emptied, before its error counts.
 //
 // The names are read before the first transaction, and each transaction judges
 // again what it deletes: what is no longer banned by then stays. It tells
@@ -183,7 +184,7 @@ func (s *Store) RemoveBanned(ctx context.Context, at time.Time, plan func(Banned
 		if err := waitFor(ctx, conn, clearWait); err != nil {
 			return err
 		}
-		tx := removalTx(ctx, conn, room)
+		tx := s.removalTx(ctx, conn, room)
 		for h := range found.hashes {
 			var removed BannedCounts
 			if err := tx(func(tx *sql.Tx) error {
@@ -242,14 +243,14 @@ func stillBanned(ctx context.Context, tx *sql.Tx, h Hash) (bool, error) {
 
 // removalTx returns what runs each transaction of a removal on conn, asking
 // room before it and letting other writers in between.
-func removalTx(ctx context.Context, conn *sql.Conn, room func() error) func(func(*sql.Tx) error) error {
+func (s *Store) removalTx(ctx context.Context, conn *sql.Conn, room func() error) func(func(*sql.Tx) error) error {
 	var b breather
 	return func(f func(*sql.Tx) error) error {
 		if err := b.breathe(ctx); err != nil {
 			return err
 		}
 		if room != nil {
-			if err := room(); err != nil {
+			if err := s.roomBesideEmptyLog(ctx, conn, room); err != nil {
 				return err
 			}
 		}
@@ -265,6 +266,22 @@ func removalTx(ctx context.Context, conn *sql.Conn, room func() error) func(func
 		b.held += time.Since(start)
 		return err
 	}
+}
+
+// roomBesideEmptyLog is room, asked again once the log is emptied when it
+// fails: beside a small database, the log SQLite keeps with no reader takes
+// more than room may leave it.
+func (s *Store) roomBesideEmptyLog(ctx context.Context, conn *sql.Conn, room func() error) error {
+	if room() == nil {
+		return nil
+	}
+	if _, err := s.emptier(conn, firstTry).empty(ctx); err != nil {
+		return err
+	}
+	if err := waitFor(ctx, conn, clearWait); err != nil {
+		return err
+	}
+	return room()
 }
 
 // stray is a row a removal deletes by itself: with stmt, given args, and with

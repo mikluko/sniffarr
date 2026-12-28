@@ -638,7 +638,7 @@ func TestCountAndRemoveBannedQueries(t *testing.T) {
 	require.NoError(t, s.r.QueryRowContext(ctx, "SELECT group_concat(title_key) FROM tmdb_matches").Scan(&matched))
 	require.Equal(t, keptKey, matched)
 
-	_, err = s.ClearDeleted(ctx, nil)
+	_, err = s.ClearDeleted(ctx, nil, nil)
 	require.NoError(t, err)
 	require.False(t, bytes.Contains(bytes.ToLower(databaseBytes(t, dir)), []byte(query)), "the query is in the database")
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -86,7 +87,8 @@ func TestClearDeleted(t *testing.T) {
 	// Twice: a run with nothing left to clear succeeds too.
 	for range 2 {
 		var began []ClearStage
-		tombstones, err := s.ClearDeleted(ctx, func(stage ClearStage) { began = append(began, stage) })
+		tombstones, err := s.ClearDeleted(ctx, func(stage ClearStage) { began = append(began, stage) },
+			func(int64, int64) error { return errors.New("asked, though the -wal was emptied") })
 		require.NoError(t, err)
 		require.Equal(t, []ClearStage{ClearIndex, ClearLog, ClearVacuum, ClearLog}, began)
 		require.Zero(t, tombstones)
@@ -112,11 +114,11 @@ func TestClearDeletedLogHeld(t *testing.T) {
 	var n int
 	require.NoError(t, reader.QueryRowContext(ctx, "SELECT count(*) FROM torrent_releases").Scan(&n))
 
-	_, err = s.ClearDeleted(ctx, nil)
+	_, err = s.ClearDeleted(ctx, nil, nil)
 	require.ErrorIs(t, err, ErrLogHeld)
 
 	require.NoError(t, reader.Rollback())
-	_, err = s.ClearDeleted(ctx, nil)
+	_, err = s.ClearDeleted(ctx, nil, nil)
 	require.NoError(t, err)
 	require.False(t, filesHold(t, path, "zyzzyva"))
 }
@@ -164,14 +166,14 @@ func TestDiskFull(t *testing.T) {
 	removed, err := s.RemoveBanned(ctx, time.Now(), func(BannedCounts) {}, nil, nil)
 	require.ErrorIs(t, err, ErrNoRoom)
 	require.ErrorContains(t, err, "-wal")
-	_, err = s.ClearDeleted(ctx, nil)
+	_, err = s.ClearDeleted(ctx, nil, nil)
 	require.ErrorIs(t, err, ErrNoRoom)
 
 	fullAt(t, s, 1<<30)
 	rest, err := s.RemoveBanned(ctx, time.Now(), func(BannedCounts) {}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 100, removed.Releases+rest.Releases)
-	tombstones, err := s.ClearDeleted(ctx, nil)
+	tombstones, err := s.ClearDeleted(ctx, nil, nil)
 	require.NoError(t, err)
 	require.Zero(t, tombstones)
 	require.False(t, filesHold(t, path, "zyzzyva"))

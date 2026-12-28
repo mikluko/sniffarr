@@ -94,11 +94,14 @@ func removeBanned(ctx context.Context, cfg bannedConfig, log *slog.Logger) error
 	if err != nil {
 		return kept(err)
 	}
+	if cfg.free == nil {
+		cfg.free = freeRoom
+	}
 	log.Info("emptying the -wal of the database; its readers are waited for", "up_to", cmp.Or(cfg.logWait, store.DefaultLogWait))
 	if err := s.EmptyLog(ctx); err != nil {
 		return kept(fmt.Errorf("nothing deleted: %w", err))
 	}
-	room, err := clearRoom(ctx, cfg, s, log)
+	room, err := roomToDelete(ctx, cfg, s, log)
 	if err != nil {
 		return kept(fmt.Errorf("nothing deleted: %w", err))
 	}
@@ -177,29 +180,42 @@ func logRead(log *slog.Logger, p *store.BannedProgress) {
 	log.Info("read the stored names", "read", p.Read.Load(), "of", p.Stored.Load(), "torrents", p.Torrents.Load())
 }
 
-// clearRoom fails when the room ClearDeleted needs is not there. The function
-// it returns fails once half of what is needed beside the database is all that
-// is left: a full disk would keep the next run from emptying the -wal.
-func clearRoom(ctx context.Context, cfg bannedConfig, s *store.Store, log *slog.Logger) (func() error, error) {
+// roomToDelete fails unless the free room of ClearNeed is there, before
+// anything is deleted. The function it returns fails once half of what is
+// needed beside the database is all that is left: a full disk would keep the
+// next run from emptying the -wal.
+func roomToDelete(ctx context.Context, cfg bannedConfig, s *store.Store, log *slog.Logger) (func() error, error) {
 	beside, temp, err := s.ClearNeed(ctx)
 	if err != nil {
 		return nil, err
-	}
-	free := cfg.free
-	if free == nil {
-		free = freeRoom
 	}
 	dir, err := databaseDir(cfg.db)
 	if err != nil {
 		return nil, err
 	}
 	return func() error {
-		n, err := free(dir)
+		n, err := cfg.free(dir)
 		if err == nil && n < beside/2 {
 			err = fmt.Errorf("%w: %d bytes in %s", store.ErrNoRoom, n, dir)
 		}
 		return err
-	}, checkRoom(dir, beside, temp, free, log)
+	}, checkRoom(dir, beside, temp, cfg.free, log)
+}
+
+// roomToClear fails unless the free room of ClearMinimum is there. It asks
+// without the spare of roomToDelete, which the deletion may have taken. The
+// function it returns is the room ClearDeleted asks for before VACUUM.
+func roomToClear(ctx context.Context, cfg bannedConfig, s *store.Store, log *slog.Logger) (func(beside, temp int64) error, error) {
+	beside, temp, err := s.ClearMinimum(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := databaseDir(cfg.db)
+	if err != nil {
+		return nil, err
+	}
+	room := func(beside, temp int64) error { return checkRoom(dir, beside, temp, cfg.free, log) }
+	return room, room(beside, temp)
 }
 
 // clearDeleted runs ClearDeleted and says what it left of the deleted words
@@ -224,14 +240,14 @@ func clearWithRoom(ctx context.Context, cfg bannedConfig, s *store.Store, log *s
 	if held != nil && !errors.Is(held, store.ErrLogHeld) {
 		return 0, held
 	}
-	_, err := clearRoom(ctx, cfg, s, log)
+	room, err := roomToClear(ctx, cfg, s, log)
 	switch {
 	case err != nil && held != nil:
 		return 0, fmt.Errorf("%w: %w", err, held)
 	case err != nil:
 		return 0, err
 	}
-	return s.ClearDeleted(ctx, func(stage store.ClearStage) { log.Info(clearStages[stage]) })
+	return s.ClearDeleted(ctx, func(stage store.ClearStage) { log.Info(clearStages[stage]) }, room)
 }
 
 // runBannedSeeds is runBanned for the seed directory alone, past its plan.
