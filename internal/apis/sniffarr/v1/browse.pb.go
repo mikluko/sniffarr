@@ -383,8 +383,8 @@ func (Rejection) EnumDescriptor() ([]byte, []int) {
 	return file_sniffarr_v1_browse_proto_rawDescGZIP(), []int{5}
 }
 
-// Releases names a stored release by its infohash, or a work's releases by
-// the work.
+// Releases names a stored release by its infohash, or a work's releases, those
+// of kind adult left out, by the work.
 type Releases struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Of:
@@ -1048,8 +1048,8 @@ type WorkSummary struct {
 	// layer, confidence and checked_at are a release's match and set on a
 	// card only.
 	Tmdb *TMDBWork `protobuf:"bytes,3,opt,name=tmdb,proto3" json:"tmdb,omitempty"`
-	// Stored releases of the work; 0 for a work known from TMDB's search
-	// only.
+	// Stored releases of the work; 0 for a work with none, such as one known
+	// from TMDB's search only.
 	Releases int64 `protobuf:"varint,4,opt,name=releases,proto3" json:"releases,omitempty"`
 	// Distinct peers of the work's releases over the last 7 days, as last
 	// computed.

@@ -58,7 +58,10 @@ sequenceDiagram
 ```
 
 Candidates are stored movies and series with a stored file of those
-formats and at least one distinct peer over the last 7 days. Probes are
+formats and at least one distinct peer over the last 7 days. A background
+probe, at P3, takes only a release matched to a movie or series on TMDB; one
+the web UI's button or a search asks for does not need the match. A release of
+kind adult is never probed. Probes are
 orders on the NATS stream `PROBE_ORDERS`, on a subject per priority, and the
 API hands them out one to each `ProbeTask`, the highest priority first and
 then the oldest order. Releases asked for with `RequestProbe`, the web UI's
@@ -68,11 +71,12 @@ Releases with peers that a Torznab search with a query or an ID returned are
 ordered at P1, unless their probe is done or its failures ran out without
 the peers growing; one waiting out the backoff of a failed probe is
 ordered for the time it is due. Once a minute, while P3 holds no order, handed out or not,
-the API orders at P3 the 64 releases never probed with the most peers over 7
-days, then those due a probe again with the most. An order at P1 to P3 of a
-release that is no longer due a probe when it comes out is dropped, as is
-an order of a release whose probe is handed out already. Each release is
-probed once, and
+the API orders at P3 the 64 matched releases never probed with the most peers
+over 7 days, then the matched ones due a probe again with the most. An order at
+P1 to P3 of a release that is no longer due a probe when it comes out, or at P3
+is not matched, is dropped, as is an order at P0 of a release of kind adult and
+an order of a release whose probe is handed out already. Each release is probed
+once, and
 the outcome is stored, the tracks in their own table: read, unknown
 (no file of those formats, a track list beyond `max_bytes` or of more than
 128 tracks, a header the probe cannot read, or [too much
@@ -105,7 +109,7 @@ result that comes after its order went back still records the probe.
 ```mermaid
 stateDiagram-v2
     state "Attempts run out" as RunOut
-    [*] --> Ordered: requested, searched, or the most peers
+    [*] --> Ordered: requested, searched, or the most peers among the matched
     Ordered --> Held: ProbeTask
     Held --> Ordered: hold ends, API stops
     Held --> Read: tracks

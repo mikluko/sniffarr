@@ -29,21 +29,46 @@ func insertProbeable(t *testing.T, s *Store, b byte, name string, peers int64, p
 	return tr.Hash
 }
 
+// matchAll matches every unmatched release to a work.
+func matchAll(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	var work int64
+	require.NoError(t, s.w.QueryRowContext(ctx, `INSERT INTO tmdb_works (type, tmdb_id, created_at) VALUES ('movie', 1, 0)
+		ON CONFLICT (type, tmdb_id) DO UPDATE SET created_at = 0 RETURNING id`).Scan(&work))
+	_, err := s.w.ExecContext(ctx, "UPDATE torrent_releases SET work = ? WHERE work IS NULL", work)
+	require.NoError(t, err)
+}
+
 // markedByte is the hash byte insertProbeable gives a Russian marker.
 const markedByte = 3
 
-// background returns the background probes at now.
+// background returns the background probes at now, every release matched.
 func background(t *testing.T, s *Store, now time.Time) []Hash {
+	t.Helper()
+	matchAll(t, s)
+	return backgroundAsStored(t, s, now)
+}
+
+// backgroundAsStored returns the background probes at now.
+func backgroundAsStored(t *testing.T, s *Store, now time.Time) []Hash {
 	t.Helper()
 	hs, err := s.BackgroundProbes(context.Background(), 10, now)
 	require.NoError(t, err)
 	return hs
 }
 
-// due reports whether h is due a probe at now.
+// due reports whether an order of h a search made is to be handed out at now.
 func due(t *testing.T, s *Store, h Hash, now time.Time) bool {
 	t.Helper()
-	ok, err := s.ProbeDue(context.Background(), h, now)
+	return dueAt(t, s, h, PriorityArr, now)
+}
+
+// dueAt reports whether an order of h at the priority is to be handed out at
+// now.
+func dueAt(t *testing.T, s *Store, h Hash, priority int, now time.Time) bool {
+	t.Helper()
+	ok, err := s.ProbeDue(context.Background(), h, priority, now)
 	require.NoError(t, err)
 	return ok
 }
@@ -78,6 +103,49 @@ func TestBackgroundProbes(t *testing.T) {
 	require.Equal(t, []Hash{few}, background(t, s, t0), "a failed probe waits out its backoff")
 	setPeersWeek(t, s, hash(3), 1)
 	require.Equal(t, []Hash{few, hash(3), many}, background(t, s, t0.Add(2*time.Hour)), "a release never probed before one due again, whatever their peers")
+}
+
+func TestBackgroundProbesTakeMatchedOnly(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	never := torrent(1, "Alien.1979.1080p", "Alien.1979.1080p.mkv")
+	never.Kind, never.KindLayer, never.TitleKey = "movie", LayerRules, "y:alien 1979"
+	_, _, err := s.Insert(ctx, never)
+	require.NoError(t, err)
+	setPeersWeek(t, s, never.Hash, 5)
+	again := insertProbeable(t, s, 2, "Heat.1995.1080p", 5, "Heat.1995.1080p.mkv")
+	probeFailed(t, s, again, t0, 3)
+	later := t0.Add(2 * time.Hour)
+
+	require.Empty(t, backgroundAsStored(t, s, later), "neither the never probed nor the due again")
+	for _, h := range []Hash{never.Hash, again} {
+		require.False(t, dueAt(t, s, h, PrioritySample, later), "a background order queued before is dropped")
+		require.True(t, dueAt(t, s, h, PriorityArr, later), "one a search ordered is not")
+		require.True(t, dueAt(t, s, h, PriorityRequest, later))
+	}
+	orders, err := s.WantProbe(ctx, []Hash{never.Hash, again}, ProbeWant{T: "search", Query: "alien"}, later)
+	require.NoError(t, err)
+	require.Len(t, orders, 2, "a search asks for them")
+	readable, _, err := s.RequestProbe(ctx, []Hash{never.Hash}, later)
+	require.NoError(t, err)
+	require.Equal(t, []Hash{never.Hash}, readable, "so does the button")
+
+	_, _, err = s.RecordMatch(ctx, "y:alien 1979", Found{Hit: &Hit{Type: TypeMovie, TMDBID: 348}, Confidence: 1, Layer: LayerTMDB}, later)
+	require.NoError(t, err)
+	require.Equal(t, []Hash{never.Hash}, backgroundAsStored(t, s, later), "matched")
+	require.True(t, dueAt(t, s, never.Hash, PrioritySample, later))
+	require.Equal(t, []Hash{never.Hash, again}, background(t, s, later), "and the due again, matched")
+}
+
+func TestProbeDueLeavesAdultOut(t *testing.T) {
+	s := open(t)
+	h := insertProbeable(t, s, 1, "Alien.1979.1080p", 5, "Alien.1979.1080p.mkv")
+	_, err := s.w.ExecContext(context.Background(), "UPDATE torrent_releases SET kind = 'adult' WHERE infohash = ?", h[:])
+	require.NoError(t, err)
+	for _, priority := range []int{PriorityRequest, PriorityArr, PrioritySample} {
+		require.False(t, dueAt(t, s, h, priority, t0), "priority %d", priority)
+	}
+	require.True(t, dueAt(t, s, hash(9), PriorityRequest, t0), "a request for a release not stored is left to the prober")
 }
 
 func TestProbeFailedRetries(t *testing.T) {

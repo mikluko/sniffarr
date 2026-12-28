@@ -228,12 +228,24 @@ func (s *Store) RequestProbe(ctx context.Context, hashes []Hash, at time.Time) (
 	return readable, stored, err
 }
 
-// ProbeDue reports whether the stored release of h with peers that a probe
-// can read is due a probe at now: never probed, or failed and due again.
-func (s *Store) ProbeDue(ctx context.Context, h Hash, now time.Time) (bool, error) {
+// ProbeDue reports whether the order at the priority of a probe of h is to be
+// handed out at now. A requested one is, unless the release is of kind adult.
+// Another is for a stored release with peers that a probe can read, never
+// probed, or failed and due again, and, below PriorityArr, matched to a work.
+func (s *Store) ProbeDue(ctx context.Context, h Hash, priority int, now time.Time) (bool, error) {
+	query := `SELECT NOT EXISTS (SELECT 1 FROM torrent_releases WHERE infohash = ? AND kind = 'adult')`
+	args := []any{h[:]}
+	if priority > PriorityRequest {
+		cond := probeCond("p.outcome IS NULL OR " + probeDue)
+		if priority > PriorityArr {
+			cond = probeMatched + " AND " + cond
+		}
+		query = `SELECT EXISTS (SELECT 1 FROM torrent_releases t LEFT JOIN probe_releases p ON p.torrent_id = t.id
+			WHERE t.infohash = ? AND ` + cond + `)`
+		args = append(append(args, now.Unix()), probeArgs()...)
+	}
 	var due bool
-	err := s.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM torrent_releases t LEFT JOIN probe_releases p ON p.torrent_id = t.id
-		WHERE t.infohash = ? AND `+probeCond("p.outcome IS NULL OR "+probeDue)+`)`, append([]any{h[:], now.Unix()}, probeArgs()...)...).Scan(&due)
+	err := s.r.QueryRowContext(ctx, query, args...).Scan(&due)
 	return due, err
 }
 
@@ -282,10 +294,10 @@ func probeLeaseOutcome(priority, attempts int) string {
 	return "background"
 }
 
-// BackgroundProbes returns up to n stored releases with peers that a probe
-// can read, due a probe at now: those never probed, the most peers over 7
-// days first, then those due again, likewise; those Admit refuses at now are
-// left out.
+// BackgroundProbes returns up to n stored releases matched to a work, with
+// peers, that a probe can read, due a probe at now: those never probed, the
+// most peers over 7 days first, then those due again, likewise; those Admit
+// refuses at now are left out.
 func (s *Store) BackgroundProbes(ctx context.Context, n int, now time.Time) ([]Hash, error) {
 	due, err := s.dueProbes(ctx, n, now)
 	if err != nil || len(due) == 0 {
@@ -304,15 +316,20 @@ func (s *Store) dueProbes(ctx context.Context, n int, now time.Time) ([]Hash, er
 	return append(out, more...), err
 }
 
-// backgroundProbeQuery selects, given probeArgs and a limit, the releases
-// never probed, the most peers over 7 days first.
+// probeMatched selects releases t matched to a work, those a background probe
+// takes.
+const probeMatched = `t.work IS NOT NULL`
+
+// backgroundProbeQuery selects, given probeArgs and a limit, the matched
+// releases never probed, the most peers over 7 days first.
 var backgroundProbeQuery = `SELECT t.infohash FROM torrent_releases t LEFT JOIN probe_releases p ON p.torrent_id = t.id
-	WHERE ` + probeCond("p.outcome IS NULL") + ` ORDER BY t.peers_week DESC, t.id DESC LIMIT ?`
+	WHERE ` + probeMatched + ` AND ` + probeCond("p.outcome IS NULL") + ` ORDER BY t.peers_week DESC, t.id DESC LIMIT ?`
 
 // retryProbeQuery selects, given the time in seconds, probeArgs and a limit,
-// the releases due a probe again then, the most peers over 7 days first.
+// the matched releases due a probe again then, the most peers over 7 days
+// first.
 var retryProbeQuery = `SELECT t.infohash FROM probe_releases p CROSS JOIN torrent_releases t ON t.id = p.torrent_id
-	WHERE ` + probeCond(probeDue) + ` ORDER BY t.peers_week DESC, t.id DESC LIMIT ?`
+	WHERE ` + probeMatched + ` AND ` + probeCond(probeDue) + ` ORDER BY t.peers_week DESC, t.id DESC LIMIT ?`
 
 // probeCond selects releases t with peers a probe can read whose probe row
 // p, when state names it, passes state; its arguments are those of state,

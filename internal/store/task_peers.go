@@ -27,9 +27,10 @@ func (s *Store) WantPeers(ctx context.Context, hashes []Hash, at time.Time) ([]H
 	return stored, err
 }
 
-// WorkHashes returns the hashes of the stored releases of the work.
+// WorkHashes returns the hashes of the stored releases of the work, those of
+// kind adult left out.
 func (s *Store) WorkHashes(ctx context.Context, work int64) ([]Hash, error) {
-	rows, err := s.r.QueryContext(ctx, "SELECT infohash FROM torrent_releases WHERE work = ? ORDER BY id", work)
+	rows, err := s.r.QueryContext(ctx, "SELECT infohash FROM torrent_releases t WHERE work = ? AND "+shown+" ORDER BY id", work)
 	if err != nil {
 		return nil, err
 	}

@@ -147,16 +147,13 @@ func (s *Service) takeProbe(ctx context.Context, now time.Time) (*orders.Order, 
 }
 
 // probeDue reports whether the order o is to be handed out at now: its
-// release is admitted, and due a probe unless one was requested.
+// release is admitted, and store.ProbeDue at the order's priority.
 func (s *Service) probeDue(ctx context.Context, o *orders.Order, now time.Time) (bool, error) {
 	admitted, err := s.Store.Admit(ctx, []store.Hash{o.Hash}, now)
 	if err != nil || len(admitted) == 0 {
 		return false, err
 	}
-	if o.Priority == store.PriorityRequest {
-		return true, nil
-	}
-	return s.Store.ProbeDue(ctx, o.Hash, now)
+	return s.Store.ProbeDue(ctx, o.Hash, o.Priority, now)
 }
 
 func (s *Service) ProbeResult(ctx context.Context, req *connect.Request[sniffarrv1.ProbeResultRequest]) (*connect.Response[sniffarrv1.ProbeResultResponse], error) {

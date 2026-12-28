@@ -60,6 +60,11 @@ const probeAttemptsFilled = "probe_attempts"
 // tracks were read got the quality, HDR and codec of their video track.
 const probeVideoFilled = "probe_video"
 
+// adultRulesFilled is the state key that records that the stored releases
+// rules.IsAdult takes got kind adult. A new key applies a wider rule to them
+// once more.
+const adultRulesFilled = "adult_rules_sites"
+
 // Backfilled is the progress of one backfill within one Backfill call.
 type Backfilled struct {
 	Name string
@@ -72,8 +77,9 @@ type Backfilled struct {
 // Backfill runs, in transactions of a few hundred rows, the one-time
 // backfills of stored torrents not yet done: the year, season, episode and
 // quality of those without a year or a quality, and the source of those
-// without one, from their names, no failed attempts for a release whose last
-// probe read it, as probed records, the quality, HDR and codec of a release
+// without one, from their names, kind adult under LayerRules for those
+// rules.IsAdult takes by their name or stored file paths, no failed attempts
+// for a release whose last probe read it, as probed records, the quality, HDR and codec of a release
 // whose tracks were read, as probeVideo sets them, and, per language of
 // Options.Languages, a marker for every torrent whose name has the
 // language's audio.Language.Codes, no marker of the rules layer
@@ -93,6 +99,9 @@ func (s *Store) Backfill(ctx context.Context, progress func(Backfilled)) error {
 	}
 	if err := s.backfill(ctx, "release sources", sourcesFilled, progress, s.sourcesBatch); err != nil {
 		return fmt.Errorf("release sources: %w", err)
+	}
+	if err := s.backfill(ctx, "adult rules", adultRulesFilled, progress, s.adultRulesBatch); err != nil {
+		return fmt.Errorf("adult rules: %w", err)
 	}
 	if err := s.backfill(ctx, "probe attempts", probeAttemptsFilled, progress, s.probeAttemptsBatch); err != nil {
 		return fmt.Errorf("probe attempts: %w", err)
@@ -266,6 +275,53 @@ func (s *Store) sourcesBatch(ctx context.Context, after int64) (int, int64, func
 			}
 		}
 		return nil
+	}, nil
+}
+
+// adultRulesBatch reads the releases after the row ID after that are not of
+// kind adult, and gives that kind to those rules.IsAdult takes by their name
+// or stored file paths.
+func (s *Store) adultRulesBatch(ctx context.Context, after int64) (int, int64, func(*sql.Tx) error, error) {
+	type row struct {
+		id    int64
+		name  string
+		files []rules.File
+	}
+	var batch []row
+	if err := s.each(ctx, func(rows *sql.Rows) error {
+		var r row
+		var path sql.NullString
+		if err := rows.Scan(&r.id, &r.name, &path); err != nil {
+			return err
+		}
+		if len(batch) == 0 || batch[len(batch)-1].id != r.id {
+			batch = append(batch, r)
+		}
+		if path.Valid {
+			last := &batch[len(batch)-1]
+			last.files = append(last.files, rules.File{Path: path.String})
+		}
+		return nil
+	}, `SELECT t.id, t.name, f.path FROM (SELECT id, name FROM torrent_releases WHERE id > ? AND kind IS NOT 'adult' ORDER BY id LIMIT ?) t
+		LEFT JOIN torrent_files f ON f.torrent_id = t.id ORDER BY t.id`, after, s.backfillBatch); err != nil {
+		return 0, 0, nil, err
+	}
+	if len(batch) == 0 {
+		return 0, 0, nil, nil
+	}
+	var adult []int64
+	for _, r := range batch {
+		if rules.IsAdult(r.name, r.files) {
+			adult = append(adult, r.id)
+		}
+	}
+	return len(batch), batch[len(batch)-1].id, func(tx *sql.Tx) error {
+		if len(adult) == 0 {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE torrent_releases SET kind = 'adult', kind_layer = ?, kind_confidence = NULL WHERE id IN ("+placeholders(len(adult))+")",
+			append([]any{LayerRules}, int64Args(adult)...)...)
+		return err
 	}, nil
 }
 

@@ -12,3 +12,13 @@ func TestString(t *testing.T) {
 		}
 	}
 }
+
+func TestCyrillic(t *testing.T) {
+	const in, want = "абв Эюя ёЁ, World 42", "рст Ноп ёЁ, World 42"
+	if got := Cyrillic(in); got != want {
+		t.Errorf("Cyrillic(%q) = %q, want %q", in, got, want)
+	}
+	if back := Cyrillic(want); back != in {
+		t.Errorf("Cyrillic(%q) = %q, want %q", want, back, in)
+	}
+}

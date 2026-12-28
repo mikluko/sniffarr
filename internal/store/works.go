@@ -13,7 +13,7 @@ import (
 // Summary is a work with what is known of its releases together.
 type Summary struct {
 	Work Work
-	// Releases counts the stored releases.
+	// Releases counts the stored releases, those of kind adult left out.
 	Releases int64
 	// Rank is the work's place in the 7-day top of its kind among all
 	// voices, 0 when it is not in it.
@@ -45,8 +45,8 @@ type WorkAudio struct {
 // sourceOrder is the order of Summary.Sources.
 var sourceOrder = []string{"disc_image", "remux", "encode", "web", "other"}
 
-// Summaries returns the summaries of the stored works with the IDs over all
-// their releases; an ID with no work is absent.
+// Summaries returns the summaries of the stored works with the IDs over their
+// releases but those of kind adult; an ID with no work is absent.
 func (s *Store) Summaries(ctx context.Context, ids []int64) (map[int64]Summary, error) {
 	return s.summaries(ctx, ids, VoiceAny, "")
 }
@@ -135,6 +135,10 @@ func releaseSums(ctx context.Context, q querier, out map[int64]Summary, v Voice,
 	return nil
 }
 
+// shown selects releases t that are listed with their work and count for it:
+// any but those of kind adult.
+const shown = `t.kind IS NOT 'adult'`
+
 // releaseCounts sets Releases, FirstSeen and Sources of the works of ids in
 // out over their releases cond, an SQL condition on alias t, admits.
 func releaseCounts(ctx context.Context, q querier, out map[int64]Summary, ids []int64, cond string, cargs []any) error {
@@ -155,7 +159,7 @@ func releaseCounts(ctx context.Context, q querier, out map[int64]Summary, ids []
 		out[id] = sum
 		return nil
 	}, `SELECT t.work, count(*), min(t.first_seen), coalesce(group_concat(DISTINCT t.source), '') FROM torrent_releases t
-		WHERE t.work IN (`+placeholders(len(ids))+`)`+and(cond)+` GROUP BY t.work`, slices.Concat(int64Args(ids), cargs)...)
+		WHERE t.work IN (`+placeholders(len(ids))+`) AND `+shown+and(cond)+` GROUP BY t.work`, slices.Concat(int64Args(ids), cargs)...)
 }
 
 // audioSums sets the Audio entries of langs of the works of ids in out over
@@ -196,7 +200,7 @@ func audioSums(ctx context.Context, q querier, out map[int64]Summary, ids []int6
 		return nil
 	}, `SELECT t.work, a.language, a.marker, coalesce(a.probability >= 0.5, 0), a.mark, count(*)
 		FROM torrent_releases t JOIN torrent_audio a ON a.torrent_id = t.id
-		WHERE t.work IN (`+placeholders(len(ids))+`) AND a.language IN (`+placeholders(len(ls))+`)`+and(cond)+` GROUP BY 1, 2, 3, 4, 5`,
+		WHERE t.work IN (`+placeholders(len(ids))+`) AND a.language IN (`+placeholders(len(ls))+`) AND `+shown+and(cond)+` GROUP BY 1, 2, 3, 4, 5`,
 		slices.Concat(int64Args(ids), ls, cargs)...)
 	if err != nil {
 		return err
@@ -220,8 +224,8 @@ const matchedTitles = 500
 
 // FindWorks returns the IDs of the stored works of the TMDB type, or of
 // either when typ is "", whose titles contain every word of the text, or
-// that one of the matchedTitles best matching releases belongs to; none for
-// a text without words.
+// that one of the matchedTitles best matching releases, unless of kind adult,
+// belongs to; none for a text without words.
 func (s *Store) FindWorks(ctx context.Context, text, typ string) ([]int64, error) {
 	m := matchExpr(text)
 	if m == "" {
@@ -239,7 +243,7 @@ func (s *Store) FindWorks(ctx context.Context, text, typ string) ([]int64, error
 			SELECT rowid AS id FROM (SELECT rowid FROM tmdb_titles_fts WHERE tmdb_titles_fts MATCH ?1 ORDER BY rank LIMIT ?2)
 			UNION
 			SELECT t.work FROM (SELECT rowid FROM torrent_releases_fts WHERE torrent_releases_fts MATCH ?1 ORDER BY rank LIMIT ?2) f
-				JOIN torrent_releases t ON t.id = f.rowid WHERE t.work IS NOT NULL)
+				JOIN torrent_releases t ON t.id = f.rowid WHERE t.work IS NOT NULL AND `+shown+`)
 		SELECT w.id FROM tmdb_works w JOIN c ON c.id = w.id WHERE ?3 = '' OR w.type = ?3 ORDER BY w.id`, m, matchedTitles, typ)
 	return out, err
 }
@@ -281,15 +285,15 @@ func (s *Store) Peaks(ctx context.Context, work int64) ([3]int, error) {
 	return out, err
 }
 
-// WorkPeers returns the distinct peers of all the work's releases over each
-// window ending at now.
+// WorkPeers returns the distinct peers of the work's releases, those of kind
+// adult left out, over each window ending at now.
 func (s *Store) WorkPeers(ctx context.Context, work int64, now time.Time) (PeerCounts, error) {
 	var out [3]int64
 	for i, w := range Windows {
 		h, d := w.since(now)
 		if err := s.r.QueryRowContext(ctx, `SELECT coalesce(hll_card(hll_union_agg(sketch)), 0) FROM (
-				SELECT p.sketch FROM stat_peers_by_hour p JOIN torrent_releases t ON t.id = p.torrent_id WHERE t.work = ?1 AND p.hour >= ?2
-				UNION ALL SELECT p.sketch FROM stat_peers_by_day p JOIN torrent_releases t ON t.id = p.torrent_id WHERE t.work = ?1 AND p.day >= ?3)`,
+				SELECT p.sketch FROM stat_peers_by_hour p JOIN torrent_releases t ON t.id = p.torrent_id WHERE t.work = ?1 AND `+shown+` AND p.hour >= ?2
+				UNION ALL SELECT p.sketch FROM stat_peers_by_day p JOIN torrent_releases t ON t.id = p.torrent_id WHERE t.work = ?1 AND `+shown+` AND p.day >= ?3)`,
 			work, h, d).Scan(&out[i]); err != nil {
 			return PeerCounts{}, err
 		}
@@ -329,7 +333,7 @@ type ReleasePage struct {
 // audio.
 func (s *Store) WorkReleases(ctx context.Context, work int64, f ReleaseFilter) (ReleasePage, error) {
 	var p ReleasePage
-	if err := s.r.QueryRowContext(ctx, "SELECT count(*) FROM torrent_releases WHERE work = ?", work).Scan(&p.Total); err != nil {
+	if err := s.r.QueryRowContext(ctx, "SELECT count(*) FROM torrent_releases t WHERE t.work = ? AND "+shown, work).Scan(&p.Total); err != nil {
 		return ReleasePage{}, err
 	}
 	if err := s.each(ctx, func(rows *sql.Rows) error {
@@ -339,10 +343,10 @@ func (s *Store) WorkReleases(ctx context.Context, work int64, f ReleaseFilter) (
 		}
 		p.Seasons = append(p.Seasons, n)
 		return nil
-	}, "SELECT DISTINCT season FROM torrent_releases WHERE work = ? AND season IS NOT NULL ORDER BY season", work); err != nil {
+	}, "SELECT DISTINCT season FROM torrent_releases t WHERE t.work = ? AND t.season IS NOT NULL AND "+shown+" ORDER BY season", work); err != nil {
 		return ReleasePage{}, err
 	}
-	where := []string{"t.work = ?"}
+	where := []string{"t.work = ?", shown}
 	args := []any{work}
 	add := func(cond string, a ...any) {
 		where = append(where, cond)

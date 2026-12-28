@@ -450,3 +450,25 @@ func TestPageSort(t *testing.T) {
 	require.Equal(t, []Hash{hash(9), hash(6)}, hashes(rs), "matched releases of a quality")
 	require.Equal(t, int64(2), total)
 }
+
+func TestAdultKindLentByTitleKey(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		layer, want string
+	}{
+		{LayerRules, ""},
+		{LayerClassifier, "adult"},
+		{LayerReuse, "adult"},
+	} {
+		t.Run(tt.layer, func(t *testing.T) {
+			s := open(t)
+			tr := torrent(1, "t")
+			tr.TitleKey, tr.Kind, tr.KindLayer = "y:heat 1995", "adult", tt.layer
+			_, _, err := s.Insert(ctx, tr)
+			require.NoError(t, err)
+			kind, err := s.KindByKey(ctx, "y:heat 1995")
+			require.NoError(t, err)
+			require.Equal(t, tt.want, kind)
+		})
+	}
+}

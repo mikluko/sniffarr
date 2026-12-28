@@ -16,3 +16,17 @@ func String(s string) string {
 		return r
 	}, s)
 }
+
+// Cyrillic rotates the Russian letters of s by 16 places, as String does the
+// Latin ones by 13; ё stays, and applied twice it returns s.
+func Cyrillic(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'а' && r <= 'я':
+			return 'а' + (r-'а'+16)%32
+		case r >= 'А' && r <= 'Я':
+			return 'А' + (r-'А'+16)%32
+		}
+		return r
+	}, s)
+}

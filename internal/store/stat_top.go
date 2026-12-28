@@ -179,13 +179,10 @@ func windowTops(ctx context.Context, conn *sql.Conn, w Window, now time.Time, vo
 
 // voiceTops returns the tops of every kind under vc over the window whose
 // peers by torrent are in temp tables win and prev, and with peers the
-// peers of every work vc admits a release of.
+// peers of every work vc admits a shown release of.
 func voiceTops(ctx context.Context, conn *sql.Conn, w Window, vc topVoice, peers bool) (rows []topRow, works map[int64]int64, err error) {
 	cond, args := voiceTest(vc.v, vc.lang, "t")
-	filter := ""
-	if cond != "" {
-		filter = " WHERE " + cond
-	}
+	filter := " WHERE " + shown + and(cond)
 	for _, tbl := range []string{"win", "prev"} {
 		if _, err := conn.ExecContext(ctx, "CREATE TEMP TABLE "+tbl+`w AS SELECT t.work AS work, k.type AS type, hll_card(hll_union_agg(s.sketch)) AS peers
 			FROM `+tbl+` s JOIN torrent_releases t ON t.id = s.torrent_id JOIN tmdb_works k ON k.id = t.work`+filter+` GROUP BY t.work`, args...); err != nil {

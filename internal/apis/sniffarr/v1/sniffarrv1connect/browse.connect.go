@@ -78,7 +78,7 @@ type BrowseServiceClient interface {
 	// NOT_FOUND.
 	Title(context.Context, *connect.Request[v1.TitleRequest]) (*connect.Response[v1.TitleResponse], error)
 	// TitleReleases returns one page of the releases of a work the filters
-	// select, or NOT_FOUND.
+	// select, those of kind adult left out, or NOT_FOUND.
 	TitleReleases(context.Context, *connect.Request[v1.TitleReleasesRequest]) (*connect.Response[v1.TitleReleasesResponse], error)
 	// Torrents returns one page of the releases the filters select, matched
 	// to a work or not, in the order sort asks for, and how many they select
@@ -315,7 +315,7 @@ type BrowseServiceHandler interface {
 	// NOT_FOUND.
 	Title(context.Context, *connect.Request[v1.TitleRequest]) (*connect.Response[v1.TitleResponse], error)
 	// TitleReleases returns one page of the releases of a work the filters
-	// select, or NOT_FOUND.
+	// select, those of kind adult left out, or NOT_FOUND.
 	TitleReleases(context.Context, *connect.Request[v1.TitleReleasesRequest]) (*connect.Response[v1.TitleReleasesResponse], error)
 	// Torrents returns one page of the releases the filters select, matched
 	// to a work or not, in the order sort asks for, and how many they select

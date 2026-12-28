@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"sarak.sh/mikluko/sniffarr/internal/rot13"
 )
 
 func TestBackfillResumes(t *testing.T) {
@@ -264,4 +266,44 @@ func TestBackfillProbeAttempts(t *testing.T) {
 	final, _, err := s.ProbeFailed(ctx, read, ProbeTimeout, 0, 1, t0, 3, time.Hour)
 	require.NoError(t, err)
 	require.False(t, final, "the first failure after a read")
+}
+
+func TestBackfillAdultRules(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	term := rot13.String("Cbeauho.pbz")
+	name := insertProbeable(t, s, 1, "Holiday."+term+".2020.1080p", 9, "Holiday.mkv")
+	path := insertProbeable(t, s, 2, "Holiday.2021.1080p", 8, "Holiday."+rot13.Cyrillic("Яюаэгер")+".mkv")
+	film := insertProbeable(t, s, 4, "Heat.1995.1080p", 7, "Heat.1995.1080p.mkv")
+	cyrillic := insertProbeable(t, s, 5, "Жмурки (2005) BDRip 1080p", 6, "Жмурки.mkv")
+	season := insertProbeable(t, s, 7, "Holiday.S01.1080p", 5, "Holiday.S01E01.mkv", "Holiday.S01E02."+rot13.Cyrillic("Яюаэгер")+".mkv", "Holiday.S01E03.mkv")
+	unknown := torrent(6, "Holiday "+term, "Holiday.mkv")
+	_, _, err := s.Insert(ctx, unknown)
+	require.NoError(t, err)
+	matchAll(t, s)
+	s.backfillBatch = 2
+
+	got := map[string]Backfilled{}
+	require.NoError(t, s.Backfill(ctx, func(b Backfilled) { got[b.Name] = b }))
+	require.Equal(t, Backfilled{Name: "adult rules", Rows: 6, Done: true}, got["adult rules"])
+
+	for _, h := range []Hash{name, path, unknown.Hash} {
+		r := mustGet(t, s, h)
+		require.Equal(t, "adult", r.Kind, r.Name)
+		require.Equal(t, LayerRules, r.KindLayer, r.Name)
+		require.False(t, due(t, s, h, t0), r.Name)
+	}
+	require.NotZero(t, mustGet(t, s, name).Work, "the work stays, so that the idle retention does not delete the release")
+	for _, h := range []Hash{film, cyrillic, season} {
+		require.Equal(t, "movie", mustGet(t, s, h).Kind)
+	}
+	require.Equal(t, []Hash{film, cyrillic, season}, background(t, s, t0))
+	readable, stored, err := s.RequestProbe(ctx, []Hash{name, path}, t0)
+	require.NoError(t, err)
+	require.Empty(t, readable)
+	require.Equal(t, 2, stored, "nothing is deleted")
+
+	var again []Backfilled
+	require.NoError(t, s.Backfill(ctx, func(b Backfilled) { again = append(again, b) }))
+	require.Empty(t, again)
 }

@@ -491,3 +491,83 @@ func TestFindWorks(t *testing.T) {
 		require.Equal(t, tt.want, got, "%q %q", tt.text, tt.typ)
 	}
 }
+
+func TestTitlePageLeavesAdultOut(t *testing.T) {
+	ctx := context.Background()
+	s := seeded(t)
+	_, err := s.w.ExecContext(ctx, "UPDATE torrent_releases SET kind = 'adult' WHERE work = ? AND season = 1", severance)
+	require.NoError(t, err)
+
+	p, err := s.WorkReleases(ctx, severance, ReleaseFilter{Limit: 10})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), p.Total)
+	require.Equal(t, int64(2), p.Matched)
+	require.Len(t, p.Releases, 2)
+	require.Equal(t, []int{2}, p.Seasons)
+
+	sums, err := s.Summaries(ctx, []int64{severance})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), sums[severance].Releases)
+	require.Equal(t, []WorkAudio{{Language: "ru"}}, sums[severance].Audio, "the one likely release is the adult one")
+}
+
+// adult gives the kind adult to the releases cond selects.
+func adult(t *testing.T, s *Store, cond string, args ...any) {
+	t.Helper()
+	_, err := s.w.ExecContext(context.Background(), "UPDATE torrent_releases SET kind = 'adult' WHERE "+cond, args...)
+	require.NoError(t, err)
+}
+
+func TestTopListsNoWorkWithoutShownReleases(t *testing.T) {
+	ctx := context.Background()
+	s := seeded(t)
+	adult(t, s, "work = ?", oppenheimer)
+	require.NoError(t, s.ComputeTop(ctx, t0))
+
+	top, total, _, err := s.Top(ctx, "movie", WindowDay, VoiceAny, "", 10, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), total)
+	require.Equal(t, []int64{dune, interstellar}, works(top))
+	sums, err := s.Summaries(ctx, []int64{oppenheimer})
+	require.NoError(t, err)
+	require.Zero(t, sums[oppenheimer].Work.PeersWeek)
+}
+
+func TestAdultPeersDoNotCountForAWork(t *testing.T) {
+	ctx := context.Background()
+	s := seeded(t)
+	h := hash(9)
+	adult(t, s, "infohash = ?", h[:])
+	require.NoError(t, s.ComputeTop(ctx, t0))
+
+	top, _, _, err := s.Top(ctx, "movie", WindowDay, VoiceAny, "", 10, 0)
+	require.NoError(t, err)
+	require.InDelta(t, 150, top[0].Peers, 10, "dune without the 20 peers of the adult release")
+	require.InDelta(t, 150, top[0].Work.Work.PeersWeek, 10)
+	peers, err := s.WorkPeers(ctx, dune, t0)
+	require.NoError(t, err)
+	require.InDelta(t, 150, peers.Day, 10)
+	require.NotZero(t, mustGet(t, s, h).PeersWeek, "the release keeps its own count")
+
+	hashes, err := s.WorkHashes(ctx, dune)
+	require.NoError(t, err)
+	require.Equal(t, []Hash{hash(1), hash(2)}, hashes, "a request on a work does not reach it")
+}
+
+func TestFindWorksNotByAnAdultRelease(t *testing.T) {
+	ctx := context.Background()
+	s := seeded(t)
+	_, _, err := s.Insert(ctx, named(11, "Dune.Part.Two.2024.Quokka", "movie", silent))
+	require.NoError(t, err)
+	h := hash(11)
+	_, err = s.w.ExecContext(ctx, "UPDATE torrent_releases SET work = ? WHERE infohash = ?", dune, h[:])
+	require.NoError(t, err)
+	found, err := s.FindWorks(ctx, "quokka", "")
+	require.NoError(t, err)
+	require.Equal(t, []int64{dune}, found)
+
+	adult(t, s, "infohash = ?", h[:])
+	found, err = s.FindWorks(ctx, "quokka", "")
+	require.NoError(t, err)
+	require.Empty(t, found)
+}

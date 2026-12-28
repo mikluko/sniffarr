@@ -20,7 +20,9 @@ option go_package = "sarak.sh/mikluko/sniffarr/internal/apis/sniffarr/v1;sniffar
 // and in English, can be matched to one work. Peers are counted per torrent
 // and hour in HyperLogLog sketches, so every count is an estimate within a
 // few percent, and a work's peers are the distinct peers of all its
-// releases over the window.
+// releases over the window. A release of kind adult does not count for its
+// work: it is not listed with it, adds to none of its counts, peers, audio or
+// tops, and its name and file paths do not find it.
 service BrowseService {
   // SearchTitles returns the works whose titles, or whose releases' names
   // and file paths, contain every word of the query, and the works TMDB's
@@ -32,7 +34,7 @@ service BrowseService {
   // NOT_FOUND.
   rpc Title(TitleRequest) returns (TitleResponse);
   // TitleReleases returns one page of the releases of a work the filters
-  // select, or NOT_FOUND.
+  // select, those of kind adult left out, or NOT_FOUND.
   rpc TitleReleases(TitleReleasesRequest) returns (TitleReleasesResponse);
   // Torrents returns one page of the releases the filters select, matched
   // to a work or not, in the order sort asks for, and how many they select
@@ -83,8 +85,8 @@ service BrowseService {
   rpc RequestMatch(RequestMatchRequest) returns (RequestMatchResponse);
 }
 
-// Releases names a stored release by its infohash, or a work's releases by
-// the work.
+// Releases names a stored release by its infohash, or a work's releases, those
+// of kind adult left out, by the work.
 message Releases {
   oneof of {
     bytes infohash = 1;
@@ -212,8 +214,8 @@ message WorkSummary {
   // layer, confidence and checked_at are a release's match and set on a
   // card only.
   TMDBWork tmdb = 3;
-  // Stored releases of the work; 0 for a work known from TMDB's search
-  // only.
+  // Stored releases of the work; 0 for a work with none, such as one known
+  // from TMDB's search only.
   int64 releases = 4;
   // Distinct peers of the work's releases over the last 7 days, as last
   // computed.

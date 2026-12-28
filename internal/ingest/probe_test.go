@@ -17,6 +17,7 @@ import (
 	"sarak.sh/mikluko/sniffarr/internal/bus/bustest"
 	"sarak.sh/mikluko/sniffarr/internal/container"
 	"sarak.sh/mikluko/sniffarr/internal/orders"
+	"sarak.sh/mikluko/sniffarr/internal/rot13"
 	"sarak.sh/mikluko/sniffarr/internal/rules"
 	"sarak.sh/mikluko/sniffarr/internal/store"
 )
@@ -79,6 +80,10 @@ func (f *probeFixture) insert(t *testing.T, b byte, name string, peers int64) st
 		Discovery: store.Sample, SeenAt: f.s.now(), Kind: "movie", KindLayer: store.LayerRules})
 	require.NoError(t, err)
 	_, err = f.db.W.ExecContext(ctx, "UPDATE torrent_releases SET peers_week = ? WHERE infohash = ?", peers, h[:])
+	require.NoError(t, err)
+	var work int64
+	require.NoError(t, f.db.W.QueryRowContext(ctx, "INSERT INTO tmdb_works (type, tmdb_id, created_at) VALUES ('movie', ?, 0) RETURNING id", int(b)).Scan(&work))
+	_, err = f.db.W.ExecContext(ctx, "UPDATE torrent_releases SET work = ? WHERE infohash = ?", work, h[:])
 	require.NoError(t, err)
 	return h
 }
@@ -249,10 +254,24 @@ func TestProbeResultWithoutOrder(t *testing.T) {
 	h := f.insert(t, 1, "Alien.1979.1080p", 30)
 	f.result(t, timeout(h, 0))
 	require.Equal(t, []string{"fetched/stored", "probed/timeout"}, journal(t, f.st, h), "a result no order is held for still records")
-	due, err := f.st.ProbeDue(ctx, h, f.s.now())
+	due, err := f.st.ProbeDue(ctx, h, store.PrioritySample, f.s.now())
 	require.NoError(t, err)
 	require.False(t, due)
 	require.Empty(t, f.stream(t))
+}
+
+// An order queued for a release with no match: a background one is dropped, one
+// a search made is handed out.
+func TestProbeTaskUnmatched(t *testing.T) {
+	f := newProbeFixture(t, ProbeConfig{})
+	h := f.insert(t, 1, "Alien.1979.1080p", 30)
+	_, err := f.db.W.ExecContext(t.Context(), "UPDATE torrent_releases SET work = NULL")
+	require.NoError(t, err)
+	require.Zero(t, f.schedule(t))
+	f.order(t, store.PrioritySample, h)
+	require.Nil(t, f.task(t))
+	f.order(t, store.PriorityArr, h)
+	require.Equal(t, h[:], f.task(t).GetInfohash())
 }
 
 func TestProbeTaskOff(t *testing.T) {
@@ -334,4 +353,22 @@ func TestProbeUpload(t *testing.T) {
 	require.Equal(t, store.ProbeTraffic{Tx: 8 << 20}, traffic, "upload counts against no budget")
 	_, err = f.s.ProbeUpload(ctx, connect.NewRequest(&sniffarrv1.ProbeUploadRequest{Uploaded: -1}))
 	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+// The kind the adult pass gives by a file's path stays with its release.
+func TestOrdinaryReleaseKeepsKindOfItsFilmAfterAdultPass(t *testing.T) {
+	ctx := t.Context()
+	f := newProbeFixture(t, ProbeConfig{})
+	insert := func(b byte, name, path string) {
+		tr := store.Torrent{Hash: store.Hash{b}, Name: name, Size: 1 << 30, Files: []rules.File{{Path: path, Size: 1 << 30}}, SeenAt: f.s.now()}
+		require.NoError(t, f.s.kind(ctx, &tr))
+		_, _, err := f.st.Insert(ctx, tr)
+		require.NoError(t, err)
+	}
+	insert(1, "Heat.1995.1080p.BluRay.x264", rot13.String("Cbeauho.pbz")+".mkv")
+	insert(2, "Heat.1995.720p.BluRay.x264", "Heat.mkv")
+	require.NoError(t, f.st.Backfill(ctx, nil))
+	next := store.Torrent{Name: "Heat.1995.1080p"}
+	require.NoError(t, f.s.kind(ctx, &next))
+	require.Equal(t, "movie", next.Kind)
 }

@@ -505,10 +505,12 @@ func (s *Store) pending(ctx context.Context, maxFiles int, query string, args ..
 }
 
 // KindByKey returns the kind of a stored torrent with the title key whose
-// kind is decided, or "" when there is none.
+// kind is decided, or "" when there is none. An adult kind the rules gave is
+// that release's own and is not lent.
 func (s *Store) KindByKey(ctx context.Context, key string) (string, error) {
 	var kind string
-	err := s.r.QueryRowContext(ctx, "SELECT kind FROM torrent_releases WHERE title_key = ? AND kind IS NOT NULL LIMIT 1", key).Scan(&kind)
+	err := s.r.QueryRowContext(ctx, "SELECT kind FROM torrent_releases WHERE title_key = ? AND kind IS NOT NULL AND NOT (kind = 'adult' AND kind_layer IS ?) LIMIT 1",
+		key, LayerRules).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -829,7 +831,7 @@ func (s *Store) Card(ctx context.Context, h Hash, files int, now time.Time) (Car
 	if w, ok := sums[r.Work]; ok {
 		c.Work = &w
 	}
-	if err := s.r.QueryRowContext(ctx, `SELECT 1 + count(*) FROM torrent_releases WHERE work = ? AND (peers_week > ? OR peers_week = ? AND id > ?)`,
+	if err := s.r.QueryRowContext(ctx, `SELECT 1 + count(*) FROM torrent_releases t WHERE work = ? AND `+shown+` AND (peers_week > ? OR peers_week = ? AND id > ?)`,
 		r.Work, r.PeersWeek, r.PeersWeek, r.ID).Scan(&c.RankInWork); err != nil {
 		return Card{}, err
 	}

@@ -107,6 +107,26 @@ remembered with its reason, so it is never queued again, and its journal entry
 keeps the torrent's name and size; `banned` differs in both, and `toolong`
 keeps no name.
 
+A torrent is rejected as `adult` when its name has a code such as `AAA-123`, or
+a word of the adult rule in
+[`internal/rules/rules.go`](../internal/rules/rules.go): a genre word, an
+adult site or studio, or a Russian word or phrase for the same. A word that
+ordinary titles have too counts only beside a second one of another subject, or
+written as adult releases write it: a site before a date, a site as an
+opening tag in square brackets, or the genre's tag beside a date. A date
+there is the year first, in four digits or two, or last in four, with dots,
+dashes or spaces between, in brackets or not; a year alone, as in a film's
+name, is no date. File paths are
+weaker evidence: they reject a torrent only when more than half of its video
+files have such a code or word in their path, folders included. The path of an
+only video therefore counts as the name does, and one episode's title, a sample
+or a site's advertisement does not.
+
+At the first start of a version that widened the rule, every stored release it
+takes by its name and its stored file paths, those of its largest files, gets
+kind `adult`, decided by the rules. Nothing is deleted, and the pass runs beside
+the API's other work, a few hundred releases to a transaction.
+
 Before any other reason it rejects, as `banned`, a torrent that advertises
 child sexual abuse material, and, as `toolong`, one with too much text to be
 judged for that; see [Banned torrents](#banned-torrents).
@@ -122,7 +142,8 @@ records which layer decided its kind:
 2. Reuse: the rules also reduce the name to a title key, the series title or
    the title and year. A torrent of unknown kind takes the kind of a stored
    torrent with the same key, now or once one is classified. Only the kind is
-   shared; audio and the video source belong to each release.
+   shared; audio and the video source belong to each release, as does kind
+   adult where the rules decided it.
 3. The classifier, a model behind a System One endpoint, examines a torrent
    for audio in each audio language, video source, and kind when it is still
    unknown. A torrent of unknown kind has its name read with libarr's Jev
@@ -146,9 +167,12 @@ records which layer decided its kind:
    search gets the failure without that wait. The classifier is off without an
    endpoint or a key; see [the configuration](configuration.md).
 
-Adult and software kinds never show in search results. Music, books and
-software are classified like any other kind, and the web UI shows them only
-as "other" among the torrents: they have no title page and no top.
+Adult and software kinds never show in search results. A release of kind adult
+does not count for its movie or series either: the title page does not list it,
+it adds to no count of releases or peers and to no top, and its name and file
+paths do not find the title. Music, books and software are classified like any
+other kind, and the web UI shows them only as "other" among the torrents: they
+have no title page and no top.
 
 The rules also read a release's features from its name: the year, the
 season, the episode (`S02E05`, `1x05`, `E05`, `Серия 5`, `5 серия`; none for
@@ -285,10 +309,10 @@ window, the 100 works whose releases the most distinct peers share, with the
 place each held in the window before, and again, for each configured audio
 language, narrowed to the releases with a marker of the language or a
 probability of at least 0.5 of an audio track in it, and to those with a
-marker. A release that belongs to no work is in no top; the episodes and
-seasons of a series all count towards it. It refreshes the distinct peers
-over the last 7 days of each torrent and each work at the same time, so a
-page can sort by them.
+marker. A release that belongs to no work, or of kind adult, is in no top; the
+episodes and seasons of a series all count towards it. It refreshes the
+distinct peers over the last 7 days of each torrent and each work at the same
+time, so a page can sort by them.
 
 ## Banned torrents
 
