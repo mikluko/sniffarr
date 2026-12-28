@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-28
+
+### Added
+
+- `-count-banned` and `-remove-banned` log, every 30 seconds while they read, how many stored names they have read, of how many, and how many banned torrents they have found.
+- `-remove-banned` logs when it begins to delete, to optimize the full-text index, to empty the `-wal` and to rewrite the database, and every 30 seconds while it deletes how many of its deletions are done, of how many.
+
+### Fixed
+
+- The `adult` rule no longer refuses a torrent for a code whose digits are a year, whatever letters stand before them (`WEB-2023`, `FLAC-2016`, `DVDRIP-2008`), or for a code that is an ordinary work's title (`SCP-049`, `THX-1138`, any of the SCP series' numbers), taken for an adult code.
+- `-remove-banned` no longer stops for want of room, during its deletion or before its clearing, when it started with the free room it asked for and nothing else read or filled the disk.
+- `-remove-banned` no longer begins `VACUUM` without the free room for it when a reader or writer holds the `-wal`.
+
 ## [0.52.0] - 2026-12-28
 
 ### Changed
@@ -1181,7 +1194,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.52.0...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.53.0...HEAD
+[0.53.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.52.0...v0.53.0
 [0.52.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.51.0...v0.52.0
 [0.51.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.1...v0.51.0
 [0.50.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.0...v0.50.1
