@@ -149,6 +149,93 @@ func TestSharedSiteBeforeADateOrInAnOpeningTagIsRejected(t *testing.T) {
 	}
 }
 
+// A source, format or quality tag before a year, or a code that is an
+// ordinary work's title, is no adult code: scene releases and such titles
+// are accepted.
+func TestCheckTagBeforeYearAndTitleCodeAreAccepted(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		files []File
+	}{
+		{"Artist-Album-WEB-2023", []File{{"01 - First.flac", 60 * mib}, {"02 - Second.flac", 60 * mib}}},
+		{"Artist-Album-FLAC-2016", []File{{"01 - First.flac", 60 * mib}, {"02 - Second.flac", 60 * mib}}},
+		{"Some.Film.DVDRIP-2008", []File{{"Some.Film.DVDRIP-2008.mkv", 2 * gib}}},
+		{"Some.Film.WEBRIP-2021.1080p", []File{{"Some.Film.WEBRIP-2021.1080p.mkv", 2 * gib}}},
+		{"Some.Film.HDRIP-2009", []File{{"Some.Film.HDRIP-2009.mkv", 2 * gib}}},
+		{"Some.Film.BDRIP-2010", []File{{"Some.Film.BDRIP-2010.mkv", 2 * gib}}},
+		{"Some.Show.HDTV-2012.720p", []File{{"Some.Show.HDTV-2012.720p.mkv", 2 * gib}}},
+		{"Some.Film.CAM-2024", []File{{"Some.Film.CAM-2024.mkv", 2 * gib}}},
+		{"SCP-173", []File{{"SCP-173.mkv", 2 * gib}}},
+		{"SCP-096.2020.1080p.WEB-DL", []File{{"SCP-096.2020.1080p.WEB-DL.mkv", 2 * gib}}},
+		{"SCP-087.2012.720p.WEB-DL", []File{{"SCP-087.2012.720p.WEB-DL.mkv", 2 * gib}}},
+		{"THX-1138.1971.1080p.BluRay", []File{{"THX-1138.1971.1080p.BluRay.mkv", 2 * gib}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, Accept, Judge(tt.name, tt.files).Check(2*gib, nil))
+		})
+	}
+}
+
+// Other works of the series whose entries are titles of ordinary works are
+// no adult code: any of the series' numbers is a title, not a code.
+func TestOtherSCPWorksInCodeShapeAreAccepted(t *testing.T) {
+	for _, name := range []string{"SCP-049", "SCP-682", "SCP-3008"} {
+		t.Run(name, func(t *testing.T) {
+			files := []File{{name + ".mkv", 2 * gib}}
+			require.Equal(t, Accept, Judge(name, files).Check(2*gib, nil))
+		})
+	}
+}
+
+// Other source and format tags before a year are no adult code either: any
+// letters before a year are a tag of the release, not a code.
+func TestOtherSceneSourceTagsBeforeAYearAreAccepted(t *testing.T) {
+	for _, name := range []string{"Some.Film.WEBDL-2023", "Some.Film.DVBRIP-2023", "Some.Film.UHD-2023"} {
+		t.Run(name, func(t *testing.T) {
+			files := []File{{name + ".mkv", 2 * gib}}
+			require.Equal(t, Accept, Judge(name, files).Check(2*gib, nil))
+		})
+	}
+}
+
+// The genre's tag after a date counts with more words after it, as the
+// pattern matches and the docs say: such a name is refused.
+func TestGenreTagAfterADateNotAtEndOfNameIsRefused(t *testing.T) {
+	name := rot13.String("24.03.15 KKK 720p")
+	files := []File{{"a.mkv", 2 * gib}}
+	require.Equal(t, Adult, Judge(name, files).Check(2*gib, nil))
+}
+
+// A code's digits are a year only when there are exactly four of them: five
+// that end in one are a code like any other.
+func TestFiveDigitCodeEndingInYearIsStillRefused(t *testing.T) {
+	for _, name := range []string{"Some.Release.ABCD-12023", "Some.Release.ABCD-91999"} {
+		t.Run(name, func(t *testing.T) {
+			files := []File{{name + ".mkv", 2 * gib}}
+			require.Equal(t, Adult, Judge(name, files).Check(2*gib, nil))
+		})
+	}
+}
+
+// What the exemptions stop short of: a year before 1900 or after 2099, a
+// number that only starts like a year or is longer than the SCP series', and a
+// code beside an exempt one.
+func TestCodeAtTheEdgeOfAnExemptionIsRefused(t *testing.T) {
+	for _, name := range []string{
+		"Some.Release.ABC-1899",
+		"Some.Release.ABC-2100",
+		"Some.Release.ABC-20231",
+		"SCP-12345",
+		"WEB-2023 ABCD-123",
+		"SCP-173 ABCD-123",
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := []File{{name + ".mkv", 2 * gib}}
+			require.Equal(t, Adult, Judge(name, files).Check(2*gib, nil))
+		})
+	}
+}
+
 func TestCheckAdultInContext(t *testing.T) {
 	for i, name := range adultInContext {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {

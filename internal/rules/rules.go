@@ -123,7 +123,8 @@ var (
 		`ъгээ?шышэугб|рэшышэугб|уагяяютге(?:р|г|ш)|ьць|цьц|фаюзъ(?:р|ш)|хсы(?:п|о|ш)|тлхсры(?:р|ш)?|тлхсрвм|` +
 		`сгъъръх|бваряюэ(?:юь|л|р|х)?|дшбвшэу|ърьиюв(?:л|ют)?`))
 	// adultReleased is a word of adultShared as only adult releases write it: a
-	// site before a date, a tag that opens the name, the genre's tag after a date.
+	// site immediately before a date, a site as an opening tag in square
+	// brackets, the genre's tag after a date, more words after it or not.
 	// That tag alone is a film's title and a Roman number.
 	adultReleased = words(`(?:` + rot13.String(`baylsnaf|oenmmref|oynpxrq|ghful|ivkra`) + `)[ ._-]+[(\[]?` + date + `[])]?|` +
 		`^\[(?:` + rot13.String(`baylsnaf|oenmmref|oynpxrq|ghful|ivkra|uragnv`) + `)\]|` +
@@ -145,7 +146,15 @@ var (
 	// around. A year alone, as in a film's name, is no date.
 	date      = `\d\d(?:\d\d)?[ ._-]\d\d[ ._-]\d\d(?:\d\d)?`
 	videoDisc = words(`dvd\d*|blu-?ray|bd(?:25|50|66|100)?|bdmv|video_ts|uhd|remux|720p|1080[pi]|2160p`)
+	// adultCode is a code as adult releases write it: a few capital letters, a
+	// dash and digits.
 	adultCode = regexp.MustCompile(`\b[A-Z]{2,6}-\d{3,5}\b`)
+	// year matches a code whose digits are a year: exactly four after the dash,
+	// 19xx or 20xx.
+	year = regexp.MustCompile(`-(?:19|20)\d{2}$`)
+	// titleCode is a code that is an ordinary work's title: the SCP series,
+	// any of its numbers, and THX-1138.
+	titleCode = regexp.MustCompile(`(?i)\b(?:SCP-\d{3,4}|THX-1138)\b`)
 	warez     = words(`repack|fitgirl|dodi|crack(?:ed)?|portable|keygen|elamigos|codex|skidrow|gog|v\d+\.\d+`)
 	course    = words(`udemy|course|tutorial|masterclass|skillshare|lynda|pluralsight`)
 )
@@ -239,7 +248,20 @@ func IsAdult(name string, files []File) bool {
 
 func isAdult(s string) bool {
 	return adultWords.MatchString(s) || adultSites.MatchString(s) || adultRussian.MatchString(s) ||
-		adultCode.MatchString(s) || isAdultShared(s)
+		hasAdultCode(s) || isAdultShared(s)
+}
+
+// hasAdultCode reports whether s has a code as adult releases write it; a
+// code whose digits are a year, whatever letters stand before them, and a
+// code that is an ordinary work's title, are no code.
+func hasAdultCode(s string) bool {
+	for _, code := range adultCode.FindAllString(s, -1) {
+		if year.MatchString(code) || titleCode.MatchString(code) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // isAdultShared reports whether s has words of two subjects of adultShared, or

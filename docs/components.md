@@ -107,14 +107,18 @@ remembered with its reason, so it is never queued again, and its journal entry
 keeps the torrent's name and size; `banned` differs in both, and `toolong`
 keeps no name.
 
-A torrent is rejected as `adult` when its name has a code such as `AAA-123`, or
-a word of the adult rule in
+A torrent is rejected as `adult` when its name has a code such as `AAA-123`,
+unless the code's digits are a year, whatever letters stand before them (then
+the letters are a source, format or quality tag, as in `WEB-2023`,
+`FLAC-2016`, `DVDRIP-2008`), or the code is an ordinary work's title
+(`SCP-049`, `THX-1138`, any of the SCP series' numbers), or a word of the adult rule in
 [`internal/rules/rules.go`](../internal/rules/rules.go): a genre word, an
 adult site or studio, or a Russian word or phrase for the same. A word that
 ordinary titles have too counts only beside a second one of another subject, or
-written as adult releases write it: a site before a date, a site as an
-opening tag in square brackets, or the genre's tag beside a date. A date
-there is the year first, in four digits or two, or last in four, with dots,
+written as adult releases write it: a site immediately before a date, a site as an
+opening tag in square brackets, or the genre's tag after a date, more words
+after it or not. A date there is the year first, in four digits or two, or last in
+four, with dots,
 dashes or spaces between, in brackets or not; a year alone, as in a film's
 name, is no date. File paths are
 weaker evidence: they reject a torrent only when more than half of its video
