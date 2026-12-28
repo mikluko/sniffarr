@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-28
+
+### Changed
+
+- The `adult` rule rejects more studios, sites and genre words, and Russian words.
+- The `adult` rule takes a torrent by its file paths only when more than half of its video files match.
+- A stored release the `adult` rule takes by its name or stored file paths gets kind `adult` at the first start, and no longer shows in search results or gets probed.
+- A background probe takes only a release matched on TMDB.
+- A release of kind `adult` no longer counts for its movie or series: the title page, the peer counts, the tops and the title search leave it out.
+
+### Fixed
+
+- The `adult` rule no longer rejects a name for one word alone where ordinary films and series have that word in their titles too.
+- The `adult` rule refuses a shared site's name beside a date in the forms releases write one, or as an opening tag, and the genre's tag beside such a date; a year alone stays no date.
+
 ## [0.51.0] - 2026-12-28
 
 ### Changed
@@ -1166,7 +1181,8 @@ Changes since 0.43.0, the pre-releases taken together: the web UI's new look, a 
 - OpenTelemetry traces and metrics over OTLP.
 - A container image with both binaries, and a Helm chart at `oci://ghcr.io/mikluko/charts/sniffarr`.
 
-[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.51.0...HEAD
+[Unreleased]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.52.0...HEAD
+[0.52.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.51.0...v0.52.0
 [0.51.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.1...v0.51.0
 [0.50.1]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.50.0...v0.50.1
 [0.50.0]: https://forge.sarak.sh/mikluko/sniffarr/compare/v0.49.0...v0.50.0
